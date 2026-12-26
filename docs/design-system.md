@@ -1290,8 +1290,9 @@ iPhone only, so the simulator gets the same version built for it from the
 release's tag, with nothing changed in it. It is built without the app's Google
 and Microsoft registrations, which only a release gets. It is optimized less,
 which no picture shows. The app has the permission for notifications beforehand,
-since iOS would otherwise ask for it in front of the list. simctl takes the
-photograph with the round corners and the black island of the iPhone's display.
+since iOS would otherwise ask for it in front of the list. Only the strip with
+the clock and the battery is cut away, so the picture begins with the search
+field. It has square corners and leaves out the black island in the display.
 
 `scripts/photographs/photograph.py` takes them. It starts a small mail
 server with the demo mailbox on the same machine, and the app fetches its mail

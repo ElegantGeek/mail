@@ -20,14 +20,11 @@ PICTURES = {"apple": ["looks/apple-mobile"]}
 ID = "com.flectar.mail"
 # The Apple-style look. Without it the app starts in its own look instead.
 LIBRARY = "FlectarMailLook.framework"
-# The strip with the clock and the battery, which is iOS's and not the app's, by
-# the display it belongs to: 62 points of an iPhone 17's 874.
-STATUS_BAR = {(1206, 2622): 186}
 
 
 class State:
     """What this module keeps from one call to the next."""
-    device = number = top = None
+    device = number = None
     # The right time and the monotonic clock's, from before the clock was set.
     moved = None
 
@@ -78,11 +75,7 @@ def prepare(app):
     help_out(app.with_name("Helper.app"))
     phone("install", app)
     DATA, CACHE = home() / "Library/Application Support/Flectar", home() / "Library/Caches/Flectar"
-    width, height = display = screen().size
-    if display not in STATUS_BAR:
-        sys.exit(f"how high is the status bar of {kind['name']}, whose display is {display}?")
-    State.top = STATUS_BAR[display]
-    SEEN = width, height - State.top
+    SEEN = screen().size
     version = run("defaults", "read", app / "Info", "CFBundleShortVersionString")
     return f"{kind['name']}, {system['name']} ({system['buildversion']}), {SEEN}, Flectar Mail {version}"
 
@@ -134,7 +127,7 @@ def clock(moment):
     run("sudo", "date", f"{moment:%m%d%H%M%Y.%S}")
 
 
-def password(number, secret):
+def password(number, secret, kind):
     """The simulator has them all since `prepare`."""
 
 
@@ -171,23 +164,22 @@ def active():
 
 
 def screen():
-    """All of the display, without the round corners and the black island that
-    an iPhone has in front of it."""
+    """The display as an iPhone has it, with its round corners and the black
+    island at the top. simctl leaves both out unless it is asked."""
     with tempfile.TemporaryDirectory() as folder:
         file = Path(folder) / "screen.png"
-        phone("io", "screenshot", "--type=png", "--mask=ignored", file)
+        phone("io", "screenshot", "--type=png", "--mask=alpha", file)
         with Image.open(file) as picture:
-            return picture.convert("RGB")
+            return picture.convert("RGBA")
 
 
 def place():
-    """The app from its search field on, below the status bar."""
-    return 0, State.top, SEEN[0], State.top + SEEN[1]
+    return 0, 0, *SEEN
 
 
-def outline(place):
-    """All of it, with square corners."""
-    return (0, 0, *SEEN), Image.new("L", SEEN, 255)
+def cut(whole, place):
+    """All of the display, which has nothing in its corners."""
+    return whole, None
 
 
 def finish():

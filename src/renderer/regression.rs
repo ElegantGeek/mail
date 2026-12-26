@@ -1542,6 +1542,40 @@ fn touch_long_press_selection_slop_word_drag_and_handle_order() {
     assert_eq!(r.selected_text().as_deref(), Some(" hello"));
 }
 
+/// Android's magnifier goes along with a finger as far as the letters of its
+/// line do, so a caret says where they begin and end.
+#[test]
+fn a_caret_says_where_its_line_begins_and_ends() {
+    let mut r = renderer(
+        "<body style='margin:0;font:20px/32px sans-serif'><p style='margin:0 40px'>\
+         Go internationalization<br>Stop</p><p dir=rtl style='margin:0'>שלום עולם</p></body>",
+    );
+    let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+    let word_at = |r: &mut GpuEmailRenderer, x, y| {
+        r.clear_selection();
+        r.handle_pointer_event(x, y, "long-press", InputModifiers::default());
+        r.handle_pointer_event(x, y, "up", InputModifiers::default());
+        r.selection_carets()
+    };
+    let (go, go_end) = word_at(&mut r, 45., 16.);
+    assert_eq!(r.selected_text().as_deref(), Some("Go"));
+    assert!(near(go.x, 40.) && near(go.line_left, 40.), "{go:?}");
+    assert!(go_end.line_right > go_end.x + 100., "{go_end:?}");
+    let (long, long_end) = word_at(&mut r, go_end.line_right - 10., 16.);
+    assert_eq!(long.line_left, go.line_left);
+    assert!(near(long_end.x, go_end.line_right), "{long_end:?}");
+    // The line below is a short one.
+    let (stop, stop_end) = word_at(&mut r, 45., 48.);
+    assert_eq!(r.selected_text().as_deref(), Some("Stop"));
+    assert!(near(stop.line_left, stop.x), "{stop:?}");
+    assert!(near(stop_end.line_right, stop_end.x), "{stop_end:?}");
+    // From right to left, the first word begins at the right end.
+    r.find("שלום", 0);
+    let (first, first_end) = r.selection_carets();
+    assert!(near(first.x, first.line_right), "{first:?}");
+    assert!(first_end.x > first_end.line_left + 20., "{first_end:?}");
+}
+
 #[test]
 fn links_include_images_padding_transforms_and_exclude_hidden() {
     let mut r = renderer(
@@ -1748,6 +1782,70 @@ fn rich_copy_resolves_directions_without_copying_sender_markup() {
     assert!(
         partial.contains("<strong>da</strong> &amp; Ben!"),
         "{partial}"
+    );
+}
+
+#[test]
+fn rich_copy_keeps_lists_headings_and_quotes() {
+    let mut r = renderer(concat!(
+        "<h2>Trip</h2><ol start=2><li>Pack <u>the</u> tent<ul><li>and its <code>pegs</code></li></ul></li>",
+        "<li><p>Lock the door</p></li></ol><ul style='list-style:none'><li>A row</li></ul>",
+        "<blockquote><p>See <s>you</s></p><p>there</p></blockquote>",
+    ));
+    r.select_all();
+    let rich = r.selected_html();
+    let shown = rich.replace(r#" dir="ltr" style="white-space:pre-wrap""#, "");
+    assert_eq!(
+        shown,
+        concat!(
+            r#"<h2>Trip</h2><ol start="2"><li><p>Pack <u>the</u> tent</p>"#,
+            "<ul><li><p>and its <code>pegs</code></p></li></ul></li>",
+            "<li><p>Lock the door</p></li></ol><p>A row</p>",
+            "<blockquote><p>See <s>you</s></p><p>there</p></blockquote>",
+        )
+    );
+    // The composer takes them over.
+    let (text, _) = crate::compose_paste::styled_text(&rich, &Default::default()).unwrap();
+    assert_eq!(
+        text,
+        "Trip\n2. Pack the tent\n\t• and its pegs\n3. Lock the door\n\nA row\n\n│ See you\n│ \n│ there"
+    );
+}
+
+#[test]
+fn rich_copy_leaves_what_holds_all_of_it_behind() {
+    let mut r = renderer(concat!(
+        "<blockquote><h1>Order AB12</h1><ol><li>Pack the tent </li><li>Lock the door</li><li>Leave</li></ol>",
+        "<ul style='list-style-position:inside'><li>One</li><li>Two<p>Three</p></li></ul></blockquote>",
+    ));
+    let mut copy = |text: &str| {
+        assert_eq!(r.find(text, 0).1, 1, "{text}");
+        r.selected_html()
+            .replace(r#" dir="ltr" style="white-space:pre-wrap""#, "")
+    };
+    assert_eq!(copy("AB12"), "<p>AB12</p>");
+    assert_eq!(copy("Order AB12"), "<h1>Order AB12</h1>");
+    assert_eq!(copy("tent"), "<p>tent</p>");
+    assert_eq!(
+        copy("Pack the tent"),
+        "<ol><li><p>Pack the tent</p></li></ol>"
+    );
+    assert_eq!(
+        copy("Lock the door"),
+        r#"<ol start="2"><li><p>Lock the door</p></li></ol>"#
+    );
+    assert_eq!(copy("One"), "<ul><li><p>One</p></li></ul>");
+    // The item goes on.
+    assert_eq!(copy("Two"), "<p>Two</p>");
+
+    // A list goes along with several of its items.
+    let document = &mut r.email.as_mut().unwrap().document;
+    let roots = details::inline_roots(document);
+    document.set_text_selection(roots[2], 5, roots[3], 3);
+    assert_eq!(
+        r.selected_html()
+            .replace(r#" dir="ltr" style="white-space:pre-wrap""#, ""),
+        r#"<ol start="2"><li><p>the door</p></li><li><p>Lea</p></li></ol>"#
     );
 }
 

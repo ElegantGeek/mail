@@ -1,7 +1,8 @@
 use super::*;
 use crate::email_document::append_escaped;
 use crate::remote::{ResourceState, resource_key};
-use std::collections::HashMap;
+use blitz_dom::node::Marker;
+use std::{collections::HashMap, ops::Range};
 use style::computed_values::{unicode_bidi::T as UnicodeBidi, visibility::T as Visibility};
 use style::values::computed::LengthPercentage;
 use style::values::generics::length::{MaxSize, Size};
@@ -623,19 +624,33 @@ impl GpuEmailRenderer {
     }
 }
 
-/// The only inline markup emitted to the clipboard. Use computed
-/// directions, including resolved auto direction, even for partial copies.
-#[derive(PartialEq)]
+/// The only markup emitted to the clipboard. Use computed directions,
+/// including resolved auto direction, even for partial copies.
+#[derive(Clone)]
 enum CopyTag {
+    /// A list that counts from a number, or one with bullets.
+    List(Option<i64>),
+    Item,
+    Quote,
+    /// A paragraph or heading, and whether it reads from the right.
+    Paragraph(String, bool),
     Isolate(bool),
     Link(String),
-    Bold,
-    Italic,
+    Mark(&'static str),
 }
 
 impl CopyTag {
     fn open(&self, out: &mut String) {
         match self {
+            Self::List(None) => out.push_str("<ul>"),
+            Self::List(Some(1)) => out.push_str("<ol>"),
+            Self::List(Some(first)) => out.push_str(&format!(r#"<ol start="{first}">"#)),
+            Self::Item => out.push_str("<li>"),
+            Self::Quote => out.push_str("<blockquote>"),
+            Self::Paragraph(name, rtl) => out.push_str(&format!(
+                r#"<{name} dir="{}" style="white-space:pre-wrap">"#,
+                if *rtl { "rtl" } else { "ltr" }
+            )),
             Self::Isolate(true) => out.push_str(r#"<bdi dir="rtl">"#),
             Self::Isolate(false) => out.push_str(r#"<bdi dir="ltr">"#),
             Self::Link(url) => {
@@ -643,19 +658,125 @@ impl CopyTag {
                 append_escaped(out, url);
                 out.push_str(r#"">"#);
             }
-            Self::Bold => out.push_str("<strong>"),
-            Self::Italic => out.push_str("<em>"),
+            Self::Mark(name) => out.push_str(&format!("<{name}>")),
         }
     }
 
     fn close(&self, out: &mut String) {
-        out.push_str(match self {
-            Self::Isolate(_) => "</bdi>",
-            Self::Link(_) => "</a>",
-            Self::Bold => "</strong>",
-            Self::Italic => "</em>",
-        });
+        let name = match self {
+            Self::List(None) => "ul",
+            Self::List(Some(_)) => "ol",
+            Self::Item => "li",
+            Self::Quote => "blockquote",
+            Self::Paragraph(name, _) => name,
+            Self::Isolate(_) => "bdi",
+            Self::Link(_) => "a",
+            Self::Mark(name) => name,
+        };
+        out.push_str(&format!("</{name}>"));
     }
+}
+
+/// The lists and quotes a paragraph is in, from the outermost.
+fn copy_blocks(document: &HtmlDocument, root: NodeId) -> Vec<(NodeId, CopyTag)> {
+    let mut blocks = Vec::new();
+    let mut lists = Vec::new();
+    for id in document.node_chain(root).into_iter().rev() {
+        let Some(element) = document.get_node(id).and_then(|node| node.element_data()) else {
+            continue;
+        };
+        match element.name.local.as_str() {
+            "ul" => lists.push((id, CopyTag::List(None))),
+            "ol" => lists.push((id, CopyTag::List(Some(1)))),
+            "li" => {
+                // Without a bullet or number it is a list in name only, such
+                // as a row of links.
+                let Some(item) = &element.list_item_data else {
+                    lists.pop();
+                    continue;
+                };
+                let Some((_, CopyTag::List(first))) = lists.last_mut() else {
+                    continue;
+                };
+                // The numbers stay when the first items aren't copied.
+                if let (Some(first), Marker::String(number)) = (first, &item.marker) {
+                    *first = number.trim_end_matches(". ").parse().unwrap_or(1);
+                }
+                blocks.append(&mut lists);
+                blocks.push((id, CopyTag::Item));
+            }
+            "blockquote" => blocks.push((id, CopyTag::Quote)),
+            _ => {}
+        }
+    }
+    blocks
+}
+
+/// What encloses each copied paragraph, from the outermost to the paragraph
+/// itself. As in web engines, what holds the whole copy stays behind, but for
+/// a list when several of its items or all of one are copied. Part of an item
+/// or a heading is only words.
+fn copied_blocks(
+    document: &HtmlDocument,
+    copied: &[(NodeId, usize, usize)],
+) -> Vec<Vec<(NodeId, CopyTag)>> {
+    // Spaces don't count, as a selection by words leaves out the last one.
+    let letters = |root, range: Option<Range<usize>>| {
+        text::inline(document, root)
+            .and_then(|inline| inline.document_text(range.unwrap_or(0..inline.text.len())))
+            .map_or(0, |text| {
+                text.chars().filter(|c| !c.is_whitespace()).count()
+            })
+    };
+    let copied_letters: usize = copied
+        .iter()
+        .map(|&(root, start, end)| letters(root, Some(start..end)))
+        .sum();
+    let mut blocks: Vec<_> = copied
+        .iter()
+        .map(|&(root, ..)| copy_blocks(document, root))
+        .collect();
+    let first = blocks.first().cloned().unwrap_or_default();
+    let mut around = blocks
+        .iter()
+        .map(|blocks| {
+            first
+                .iter()
+                .zip(blocks)
+                .take_while(|(a, b)| a.0 == b.0)
+                .count()
+        })
+        .min()
+        .unwrap_or(0);
+    if let Some((item, CopyTag::Item)) = first[..around].last() {
+        let in_item: usize = details::inline_roots(document)
+            .into_iter()
+            .filter(|&root| document.node_chain(root).contains(item))
+            .map(|root| letters(root, None))
+            .sum();
+        if copied_letters == in_item {
+            around -= 1;
+        }
+    }
+    if let Some((_, CopyTag::List(_))) = first[..around].last() {
+        around -= 1;
+    }
+    for (blocks, &(root, ..)) in blocks.iter_mut().zip(copied) {
+        blocks.drain(..around);
+        let heading = document
+            .node_chain(root)
+            .into_iter()
+            .filter_map(|id| document.get_node(id)?.element_data())
+            .map(|element| element.name.local.as_str())
+            .find(|name| matches!(*name, "h1" | "h2" | "h3" | "h4" | "h5" | "h6"))
+            .filter(|_| copied.len() > 1 || copied_letters == letters(root, None));
+        let rtl = text::inline(document, root).is_some_and(|inline| inline.layout.is_rtl());
+        blocks.push((
+            root,
+            CopyTag::Paragraph(heading.unwrap_or("p").to_owned(), rtl),
+        ));
+    }
+    blocks
 }
 
 fn copy_tags(document: &HtmlDocument, root: NodeId, source: NodeId) -> Vec<(NodeId, CopyTag)> {
@@ -682,8 +803,11 @@ fn copy_tags(document: &HtmlDocument, root: NodeId, source: NodeId) -> Vec<(Node
                     tags.push((id, CopyTag::Link(url)));
                 }
             }
-            "b" | "strong" => tags.push((id, CopyTag::Bold)),
-            "i" | "em" => tags.push((id, CopyTag::Italic)),
+            "b" | "strong" => tags.push((id, CopyTag::Mark("strong"))),
+            "i" | "em" => tags.push((id, CopyTag::Mark("em"))),
+            "u" | "ins" => tags.push((id, CopyTag::Mark("u"))),
+            "s" | "strike" | "del" => tags.push((id, CopyTag::Mark("s"))),
+            "code" | "kbd" | "samp" | "tt" => tags.push((id, CopyTag::Mark("code"))),
             _ => {}
         }
     }
@@ -698,13 +822,14 @@ impl GpuEmailRenderer {
             return String::new();
         };
         let doc = &email.document;
+        let copied = doc.get_text_selection_ranges();
+        let blocks = copied_blocks(doc, &copied);
         let mut html = String::new();
-        for (root, start, end) in doc.get_text_selection_ranges() {
+        let mut open: Vec<(NodeId, CopyTag)> = Vec::new();
+        for ((root, start, end), blocks) in copied.into_iter().zip(blocks) {
             let Some(inline) = text::inline(doc, root) else {
                 continue;
             };
-            let mut open: Vec<(NodeId, CopyTag)> = Vec::new();
-            let before = html.len();
             for (range, source) in text::spans(inline, start..end) {
                 if !doc.get_node(source).is_some_and(visible) {
                     continue;
@@ -712,17 +837,16 @@ impl GpuEmailRenderer {
                 let Some(content) = inline.document_text(range).filter(|s| !s.is_empty()) else {
                     continue;
                 };
-                if html.len() == before {
-                    html.push_str(if inline.layout.is_rtl() {
-                        r#"<p dir="rtl" style="white-space:pre-wrap">"#
-                    } else {
-                        r#"<p dir="ltr" style="white-space:pre-wrap">"#
-                    });
-                }
-                // A direction boundary or a link can enclose several styles.
-                // Keep its scope intact across those changes.
-                let tags = copy_tags(doc, root, source);
-                let common = open.iter().zip(&tags).take_while(|(a, b)| a == b).count();
+                // A direction boundary or a link can enclose several styles,
+                // and a list several paragraphs. Keep its scope intact across
+                // those changes.
+                let mut tags = blocks.clone();
+                tags.extend(copy_tags(doc, root, source));
+                let common = open
+                    .iter()
+                    .zip(&tags)
+                    .take_while(|(a, b)| a.0 == b.0)
+                    .count();
                 for (_, tag) in open[common..].iter().rev() {
                     tag.close(&mut html);
                 }
@@ -732,12 +856,9 @@ impl GpuEmailRenderer {
                 open = tags;
                 append_escaped(&mut html, &content);
             }
-            if html.len() != before {
-                for (_, tag) in open.iter().rev() {
-                    tag.close(&mut html);
-                }
-                html.push_str("</p>");
-            }
+        }
+        for (_, tag) in open.iter().rev() {
+            tag.close(&mut html);
         }
         html
     }

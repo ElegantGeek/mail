@@ -257,10 +257,14 @@ def place():
     return tuple(round(2 * value) for value in (x, y, x + width, y + height))
 
 
-def outline(place):
-    """From macOS's own photograph of the window, without its shadow, which is
-    clear outside of the round corners."""
-    alpha = photograph("-o", f"-l{State.number}").convert("RGBA").getchannel("A")
-    if alpha.size != (place[2] - place[0], place[3] - place[1]):
-        sys.exit(f"macOS's photograph of the window is {alpha.size}, not as large as {place}")
-    return (0, 0, *alpha.size), alpha
+def cut(whole, place):
+    """macOS's own photograph of the window has its round corners and its shadow.
+    What covers the desktop whole comes from the photograph of the screen, since
+    glass shows what is behind it only there."""
+    window = photograph(f"-l{State.number}").convert("RGBA")
+    solid = window.getchannel("A").point(lambda v: 255 if v == 255 else 0)
+    left, top, right, bottom = solid.getbbox()
+    if (right - left, bottom - top) != SEEN:
+        sys.exit(f"macOS's photograph of the window has it at {(left, top, right, bottom)}, not {SEEN} large")
+    window.paste(whole.crop(place), (left, top), solid.crop((left, top, right, bottom)))
+    return window, (left, top)

@@ -11,6 +11,7 @@
 //                             and whether photographs of the screen are allowed
 //   desk front                the process whose app is the active one
 //   desk pointer X Y          moves the pointer
+//   desk click X Y            clicks there
 #import <Cocoa/Cocoa.h>
 #import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
@@ -206,6 +207,16 @@ int main(int count, char **words) {
             settle(0.3);
             return 0;
         }
+        if (count == 4 && !strcmp(words[1], "click")) {
+            CGPoint spot = CGPointMake(atof(words[2]), atof(words[3]));
+            for (NSNumber *kind in @[ @(kCGEventMouseMoved), @(kCGEventLeftMouseDown), @(kCGEventLeftMouseUp) ]) {
+                CGEventRef one = CGEventCreateMouseEvent(NULL, kind.unsignedIntValue, spot, kCGMouseButtonLeft);
+                CGEventPost(kCGHIDEventTap, one);
+                CFRelease(one);
+                settle(0.15);
+            }
+            return 0;
+        }
         if (count == 3 && !strcmp(words[1], "windows")) return windows(atoi(words[2]));
         if (count == 3 && !strcmp(words[1], "above")) return above(atoi(words[2]));
         if (count == 2 && !strcmp(words[1], "settings")) {
@@ -218,6 +229,6 @@ int main(int count, char **words) {
             printf("%d\n", NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier);
             return 0;
         }
-        return fail(@"usage: desk screen WIDTH HEIGHT | backdrop FILE | windows PID | above NUMBER | settings | front | pointer X Y");
+        return fail(@"usage: desk screen WIDTH HEIGHT | backdrop FILE | windows PID | above NUMBER | settings | front | pointer X Y | click X Y");
     }
 }

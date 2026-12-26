@@ -1,177 +1,101 @@
 name: Photographs
 
-# The README's photographs of the released app, each taken on a machine of the
-# system it shows (scripts/photographs). Run it by hand once a release is out,
-# with the release's tag, and put the pictures of its artifacts in
-# resources/screenshots.
 on:
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: The release to photograph, such as v0.1.0-beta.2
-        required: true
-        type: string
+  push:
+    branches: [tmp/photographs-omarchy]
 
 permissions:
   contents: read
 
 jobs:
-  photographs:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Windows 11 itself. The other Windows machines run Windows Server.
-          - name: Windows
-            runner: windows-11-arm
-            package: windows-arm64.zip
-            app: flectar-mail.exe
-            requirements: requirements-windows.txt
-          - name: Mac
-            runner: xcode-27
-            package: macos-arm64.zip
-            app: Flectar Mail.app
-            requirements: requirements-mac.txt
-    defaults:
-      run:
-        shell: bash
+  omarchy:
+    name: Omarchy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: "3.13"
-      - name: Get the released app
+      - name: Get the released app and Omarchy
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
-          PACKAGE: ${{ matrix.package }}
+          TAG: v0.1.0-beta.2
         run: |
-          mkdir -p target/release-package
+          mkdir -p target/release-package target/photographs
           cd target/release-package
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "*-$PACKAGE" --pattern SHA256SUMS
-          grep -- "-$PACKAGE\$" SHA256SUMS > package.sha256
-          cat package.sha256
-          # Only ditto keeps a Mac app's links and its signature.
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            shasum -a 256 --check package.sha256
-            ditto -x -k ./*-"$PACKAGE" app
-          else
-            sha256sum --check package.sha256
-            python -m zipfile -e ./*-"$PACKAGE" app
-          fi
-      - name: Take the photographs
-        env:
-          APP: ${{ matrix.app }}
-          REQUIREMENTS: ${{ matrix.requirements }}
-          PYTHONUTF8: "1"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*-linux-x64.AppImage' --pattern SHA256SUMS
+          grep -- '-linux-x64.AppImage$' SHA256SUMS | sha256sum --check
+          chmod +x ./*.AppImage
+          ./*.AppImage --appimage-extract > /dev/null
+          mv squashfs-root app
+          release=$(gh api repos/basecamp/omarchy/releases/latest --jq .tag_name)
+          git clone --quiet --depth 1 --branch "$release" https://github.com/basecamp/omarchy ../omarchy
+          ls -l app
+      - name: Get a graphics device without hardware
         run: |
-          python -m pip install --quiet --require-hashes --only-binary :all: -r "scripts/photographs/$REQUIREMENTS"
-          python -u scripts/photographs/photograph.py "target/release-package/app/$APP" target/photographs
+          sudo modprobe vgem || true
+          sudo modprobe vkms || true
+          ls -l /dev/dri
+          sudo chmod a+rw /dev/dri/*
+      - name: Take the photographs
+        run: |
+          cat > target/inside.sh <<'END'
+          set -e
+          omarchy=/work/target/omarchy
+          # Omarchy's own source of packages, as on a new installation. The image's settings
+          # leave languages out, and go with that.
+          cp $omarchy/default/pacman/pacman-stable.conf /etc/pacman.conf
+          cp $omarchy/default/pacman/mirrorlist-stable /etc/pacman.d/mirrorlist
+          sed -i 's/^\[options\]/&\nDisableSandbox/' /etc/pacman.conf
+          pacman-key --init 2> /dev/null
+          pacman-key --populate archlinux > /dev/null 2>&1
+          # Omarchy's key, by the fingerprint in its bin/omarchy-update-keyring.
+          key=$(grep -oP '^omarchy_key=\K[0-9A-F]{40}$' $omarchy/bin/omarchy-update-keyring)
+          pacman-key --recv-keys "$key"
+          pacman-key --lsign-key "$key"
+          pacman -Syy --noconfirm > /dev/null
+          pacman -Fy > /dev/null
+          # All that Omarchy installs, with what those packages need, and of that the fonts.
+          mapfile -t base < <(grep -v '^#' $omarchy/install/omarchy-base.packages | grep .)
+          pacman -Sp --noconfirm --print-format %n "${base[@]}" | sort -u > /tmp/all
+          echo "a new Omarchy has $(wc -l < /tmp/all) packages"
+          xargs pacman -Fl < /tmp/all | grep -E ' usr/share/fonts/.*\.(ttf|otf|ttc|t1|pfb|otb|pcf\.gz)$' | cut -d' ' -f1 | sort -u > /tmp/fonts
+          echo "with fonts:" $(cat /tmp/fonts)
+          pacman -Syuu --noconfirm glibc hyprland mesa grim seatd dbus sudo git jq python python-pillow gnome-keyring libsecret fontconfig libxkbcommon \
+            xdg-desktop-portal-gtk xdg-desktop-portal-hyprland dconf gsettings-desktop-schemas gnome-themes-extra adwaita-cursors $(cat /tmp/fonts) > /tmp/pacman.log 2>&1 \
+            || { tail -40 /tmp/pacman.log; exit 1; }
+          cp $omarchy/default/fontconfig/conf.avail/50-omarchy.conf /etc/fonts/conf.d/
+          fc-cache -f
+          # No other font may be here.
+          fc-list : file | sed 's/: *$//' | xargs -d '\n' pacman -Qqo | sort -u > /tmp/here
+          diff /tmp/fonts /tmp/here || echo "the fonts differ"
+          comm -13 /tmp/fonts /tmp/here | { ! grep .; }
+          # Does a package of Omarchy's say which buttons a window has?
+          xargs pacman -Fl < /tmp/all | grep -E 'gschema\.override$|/dconf/db/' || echo "no package changes a default of GNOME's"
+          grep -rIn 'button-layout' /work/target/omarchy || echo "Omarchy sets no buttons"
+          for name in "Segoe UI" Roboto Helvetica Arial sans-serif; do echo "$name: $(LANG=en_US.UTF-8 fc-match "$name")"; done
+          cp -r /work/target/omarchy /usr/share/omarchy
+          echo "en_US.UTF-8 UTF-8" > /etc/locale.gen
+          locale-gen
+          useradd -m alex
+          echo 'alex ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/alex
+          install -d -o alex -m 700 /run/user/1000
+          chown -R alex /work/target/photographs /usr/share/omarchy
+          # Hyprland gets the graphics device from it.
+          seatd -u alex > /dev/null 2>&1 &
+          sleep 1
+          sudo -u alex mkdir -p /home/alex/.cache
+          cd /work
+          sudo -u alex env HOME=/home/alex USER=alex XDG_RUNTIME_DIR=/run/user/1000 LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 TZ=UTC \
+            PYTHONDONTWRITEBYTECODE=1 GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted \
+            dbus-run-session -- python3 -u scripts/photographs/photograph.py target/release-package/app/AppRun target/photographs omarchy
+          END
+          docker run --rm --privileged --shm-size=2g -v /dev:/dev -v "$PWD:/work" archlinux:latest bash /work/target/inside.sh
+      - if: always()
+        run: sudo chmod -R a+rX target/photographs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: photographs-${{ matrix.name }}
-          path: target/photographs
-          if-no-files-found: error
-
-  # A released iPhone package runs on a real iPhone only, so the simulator gets
-  # the same version, compiled for it from the release's tag. Intel Macs compile
-  # it, of which GitHub has more than of the others.
-  iphone-parts:
-    name: iPhone, ${{ matrix.part }}
-    runs-on: macos-26-intel
-    timeout-minutes: 340
-    strategy:
-      matrix:
-        include:
-          # Xcode links what an app may do into a program for the simulator, and
-          # the keychain asks for it. Here cargo links the program.
-          - part: program
-            file: target/aarch64-apple-ios-sim/release/flectar-mail
-            command: >-
-              cargo rustc --locked --release --target aarch64-apple-ios-sim --bin flectar-mail
-              --no-default-features --features remote-content,ios --
-              -C link-arg=-Wl,-sectcreate,__TEXT,__entitlements,$RUNNER_TEMP/app.xcent
-              -C link-arg=-Wl,-sectcreate,__TEXT,__ents_der,$RUNNER_TEMP/app.xcent.der
-          - part: look
-            file: target/ios-look/FlectarMailLook.framework
-            command: scripts/build-ios-look.sh target/ios-look --simulator
-    env:
-      CARGO_TERM_COLOR: always
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
-      IPHONEOS_DEPLOYMENT_TARGET: "17.0"
-      # The released app is optimized across its crates, which takes hours more
-      # and shows in no picture.
-      CARGO_PROFILE_RELEASE_LTO: "off"
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-      CARGO_PROFILE_RELEASE_DEBUG: none
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-          path: scripts-of-main
-          sparse-checkout: scripts/photographs
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-          path: release
-          ref: refs/tags/${{ inputs.tag }}
-      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
-        with:
-          toolchain: stable
-          targets: aarch64-apple-ios-sim
-      - name: Compile it
-        working-directory: release
-        run: |
-          cp ../scripts-of-main/scripts/photographs/iphone.entitlements "$RUNNER_TEMP/app.xcent"
-          derq query -f xml -i "$RUNNER_TEMP/app.xcent" -o "$RUNNER_TEMP/app.xcent.der" --raw
-          ${{ matrix.command }}
-          # An artifact alone keeps neither links nor which file is a program.
-          tar -C "$(dirname "${{ matrix.file }}")" -cf "../${{ matrix.part }}.tar" "$(basename "${{ matrix.file }}")"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: iphone-${{ matrix.part }}
-          path: ${{ matrix.part }}.tar
-          if-no-files-found: error
-
-  iphone:
-    name: iPhone
-    needs: iphone-parts
-    runs-on: xcode-27
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-          path: target/release-source
-          ref: refs/tags/${{ inputs.tag }}
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: "3.13"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: iphone-*
-          path: target/iphone-parts
-          merge-multiple: true
-      - name: Put the app together
-        run: |
-          for part in program look; do tar -C target/iphone-parts -xf "target/iphone-parts/$part.tar"; done
-          scripts/photographs/iphone-app.sh target/release-source target/iphone-parts target/iphone-app
-      - name: Take the photographs
-        run: |
-          python -m pip install --quiet --require-hashes --only-binary :all: -r scripts/photographs/requirements-mac.txt
-          python -u scripts/photographs/photograph.py target/iphone-app/FlectarMail.app target/photographs iphone
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: photographs-iPhone
+          name: photographs-Omarchy
           path: target/photographs
           if-no-files-found: error

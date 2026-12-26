@@ -18,7 +18,9 @@ from pathlib import Path
 
 from PIL import Image
 
-PICTURES = {"apple": ["looks/apple"], "flectar": ["desktop", "frameless/macos"]}
+PICTURES = {"apple": ["looks/apple"], "flectar": [
+    "desktop", "frameless/macos", "desktop-green", "desktop-purple", "desktop-teal", "desktop-minimal", "desktop-profiles", "desktop-tabs",
+    "desktop-storage", "desktop-calendar", "desktop-agenda", "desktop-contacts", "desktop-files", "desktop-thread"]}
 SEEN = (2640, 1600)
 DATA = Path.home() / "Library/Application Support/flectar-mail"
 CACHE = Path.home() / "Library/Caches/flectar-mail"
@@ -145,10 +147,10 @@ def clock(moment):
     run("sudo", "date", f"{moment:%m%d%H%M%Y.%S}")
 
 
-def password(number, secret):
+def password(number, secret, kind):
     """Into a keychain of its own, the only one the app then sees, under the
     service the app named at its first start."""
-    service, account = json.loads((DATA / "keyring.json").read_text())["service"], f"{number}:password"
+    service, account = json.loads((DATA / "keyring.json").read_text())["service"], f"{number}:{kind}"
     if not KEYCHAIN.exists():
         run("security", "create-keychain", "-p", secret, KEYCHAIN)
         # Never locked by itself.
@@ -206,6 +208,12 @@ def pointer():
     desk("pointer", SCREEN[0] - 12, SCREEN[1] // 2)
 
 
+def click(x, y):
+    left, top, _, _ = place()
+    desk("click", left / 2 + x, top / 2 + y)
+    pointer()
+
+
 def windows():
     """The app's own windows, without its menus: number and place, in points."""
     rows = [line.split() for line in desk("windows", pid()).splitlines()]
@@ -257,10 +265,14 @@ def place():
     return tuple(round(2 * value) for value in (x, y, x + width, y + height))
 
 
-def outline(place):
-    """From macOS's own photograph of the window, without its shadow, which is
-    clear outside of the round corners."""
-    alpha = photograph("-o", f"-l{State.number}").convert("RGBA").getchannel("A")
-    if alpha.size != (place[2] - place[0], place[3] - place[1]):
-        sys.exit(f"macOS's photograph of the window is {alpha.size}, not as large as {place}")
-    return (0, 0, *alpha.size), alpha
+def cut(whole, place):
+    """macOS's own photograph of the window has its round corners, and no shadow.
+    What covers the desktop whole comes from the photograph of the screen, since
+    glass shows what is behind it only there."""
+    window = photograph("-o", f"-l{State.number}").convert("RGBA")
+    solid = window.getchannel("A").point(lambda v: 255 if v == 255 else 0)
+    left, top, right, bottom = solid.getbbox()
+    if (right - left, bottom - top) != SEEN:
+        sys.exit(f"macOS's photograph of the window has it at {(left, top, right, bottom)}, not {SEEN} large")
+    window.paste(whole.crop(place), (left, top), solid.crop((left, top, right, bottom)))
+    return window, (left, top)

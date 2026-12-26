@@ -1851,7 +1851,24 @@ impl RichComposeDocument {
                 .collect(),
             ..Self::default()
         };
-        let html = part.body_html()?;
+        // As in web engines, words from one line are only words, and not a line of their own,
+        // unless they are all of a line with a format of its own.
+        let ends_line = end == self.text.len() || self.text[end..].starts_with('\n');
+        let is_whole_line = start == paragraph::start(&self.text, start) && ends_line;
+        let in_heading = part.paragraph_heading(0) > 0;
+        let has_format = part.paragraph_style(0) != ParagraphStyle::default() || in_heading;
+        let is_words = !part.text.contains('\n')
+            && !part.text.trim().is_empty()
+            && line_prefix_len(&part.text) == 0
+            && !(is_whole_line && has_format);
+        let html = if is_words {
+            let mut html = String::new();
+            let all = 0..part.text.len();
+            append_inline_html(&mut html, &part.text, &part.styles, all, in_heading);
+            html
+        } else {
+            part.body_html()?
+        };
         // Other apps read pictures as their alt text, and layout blocks as their text.
         let text = objects_as_text(&part.text, &part.styles, false);
         Some((
@@ -8160,15 +8177,31 @@ mod tests {
         assert_eq!(pasted.text(), text);
         assert_eq!(pasted.styles, document.styles);
 
-        // Part of a line copies as just that part.
-        let (start, end) = at("huge words");
-        document.update_selection(start, end);
-        let (html, plain) = document.selection_html().unwrap();
-        assert_eq!(plain, "huge words");
-        assert_eq!(
-            html,
-            "<!--flectar-mail-composer--><div><span style=\"color:#cc0000;font-size:xx-large\">huge words</span></div>"
-        );
+        // Part of a line copies as just that part, without what the line is.
+        for (part, expected) in [
+            (
+                "huge words",
+                r#"<span style="color:#cc0000;font-size:xx-large">huge words</span>"#,
+            ),
+            (
+                "Title",
+                r#"<div align="center" style="text-align:center">Title</div>"#,
+            ),
+            ("itl", "itl"),
+            ("End", "End"),
+            ("ite", "<strong>ite</strong>"),
+        ] {
+            let (start, end) = at(part);
+            document.update_selection(start, end);
+            let (html, plain) = document.selection_html().unwrap();
+            assert_eq!(plain, part);
+            assert_eq!(html, format!("{COPIED_MARK}{expected}"));
+
+            let mut pasted = RichComposeDocument::default();
+            pasted.load("Dear Ada", 5, 5);
+            pasted.paste_html(&html, PastedLayout::Merge).unwrap();
+            assert_eq!(pasted.text(), format!("Dear {part}Ada"));
+        }
         document.update_selection(3, 3);
         assert!(document.selection_html().is_none());
     }

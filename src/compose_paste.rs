@@ -483,6 +483,8 @@ struct Reader {
     quote_has_text: bool,
     /// Cells written in the table row being read.
     cells: usize,
+    /// Where the cell being read begins, beside the one before it.
+    cell_start: Option<usize>,
     /// Whether the text being read was copied, rather than what holds it.
     copying: bool,
     /// Inside a Word conditional comment that holds its own list bullets.
@@ -507,6 +509,7 @@ impl Reader {
             quotes: 0,
             quote_has_text: false,
             cells: 0,
+            cell_start: None,
             copying,
             in_conditional: false,
             paragraph_breaks,
@@ -656,6 +659,7 @@ impl Reader {
             }
             "tr" => {
                 self.cells = 0;
+                self.cell_start = None;
                 breaks = 1;
             }
             "td" | "th" => {
@@ -663,8 +667,11 @@ impl Reader {
                     look.marks |= BOLD;
                 }
                 if self.cells > 0 && self.line_has_text && self.copying {
+                    // It stays in its row, whether the cells hold text or paragraphs.
+                    self.pending_breaks = 0;
                     self.pending_space = None;
                     self.write("\t", &look);
+                    self.cell_start = Some(self.text.len());
                 }
                 self.cells += 1;
             }
@@ -696,7 +703,7 @@ impl Reader {
             look.paragraph =
                 look.paragraph
                     .pasted(attribute("dir"), attribute("align"), attribute("style"));
-        } else if name == "span"
+        } else if matches!(name.as_str(), "span" | "bdi")
             && let Some(direction) = attribute("dir").and_then(ParagraphDirection::from_attribute)
         {
             look.inline_direction = Some(direction);
@@ -729,8 +736,10 @@ impl Reader {
                 .repeat(self.lists.len().saturating_sub(1).min(8));
             self.marker = Some(match self.lists.last_mut() {
                 Some(list) if list.ordered => {
-                    let number = list.next;
-                    list.next += 1;
+                    // An item can have a number of its own, which the next ones go on from.
+                    let own = attribute("value").and_then(|value| value.trim().parse().ok());
+                    let number = own.unwrap_or(list.next);
+                    list.next = number.saturating_add(1);
                     format!("{indent}{number}. ")
                 }
                 _ => format!("{indent}• "),
@@ -763,6 +772,9 @@ impl Reader {
             if element.item {
                 self.marker = None;
             }
+            if matches!(element.name.as_str(), "td" | "th") {
+                self.cell_start = None;
+            }
             if element.breaks > 0 {
                 self.request_breaks(element.breaks);
             }
@@ -770,8 +782,11 @@ impl Reader {
     }
 
     fn request_breaks(&mut self, breaks: usize) {
-        self.pending_breaks = self.pending_breaks.max(breaks);
         self.pending_space = None;
+        // The first paragraph in a cell begins where the cell does.
+        if self.cell_start != Some(self.text.len()) {
+            self.pending_breaks = self.pending_breaks.max(breaks);
+        }
     }
 
     /// Writes text as HTML shows it: runs of white space as one space, none at the start or end
@@ -831,13 +846,9 @@ impl Reader {
                 if self.line_has_text {
                     self.end_line(look.paragraph);
                 }
-                // Paragraphs have a blank line between them, which a quote's keep in the quote.
+                // Paragraphs have a blank line between them.
                 if self.pending_breaks > 1 {
-                    if self.quotes > 0 && self.quote_has_text {
-                        self.push(QUOTE_MARKER, Piece::Marker(look.paragraph));
-                        self.line_marker_len = QUOTE_MARKER.len();
-                    }
-                    self.end_line(look.paragraph);
+                    self.end_blank_line(look.paragraph);
                 }
             }
             self.pending_breaks = 0;
@@ -877,7 +888,20 @@ impl Reader {
         if self.text.is_empty() {
             return;
         }
-        self.end_line(look.paragraph);
+        if self.line_has_text || self.marker.is_some() {
+            self.end_line(look.paragraph);
+        } else {
+            self.end_blank_line(look.paragraph);
+        }
+    }
+
+    /// Ends a line without text, which is part of the quote it is in.
+    fn end_blank_line(&mut self, paragraph: HtmlParagraph) {
+        if self.quotes > 0 && self.quote_has_text {
+            self.push(QUOTE_MARKER, Piece::Marker(paragraph));
+            self.line_marker_len = QUOTE_MARKER.len();
+        }
+        self.end_line(paragraph);
     }
 
     fn end_line(&mut self, paragraph: HtmlParagraph) {
@@ -909,8 +933,15 @@ impl Reader {
     }
 
     fn finish(mut self, base: &CharacterStyle) -> Option<(String, Vec<ComposeStyleRun>)> {
-        // A copy ends without the line break after its last line.
-        let kept = self.text.trim_end().len();
+        // A copy ends without the line break after its last line, and without
+        // blank lines, which only have a marker in a quote.
+        let mut kept = self.text.trim_end();
+        while let Some(before) = kept.strip_suffix(QUOTE_MARKER.trim_end())
+            && (before.is_empty() || before.ends_with('\n'))
+        {
+            kept = before.trim_end();
+        }
+        let kept = kept.len();
         self.text.truncate(kept);
         self.pieces.retain_mut(|(range, _)| {
             range.end = range.end.min(kept);
@@ -1601,11 +1632,11 @@ mod tests {
             "<blockquote><p>First said</p><p>Then said</p></blockquote>",
             "<pre>line one\n  indented</pre>",
             "<p style=\"text-align:center\">Centered</p>",
-            "<ol start=\"3\"><li>third</li><li>fourth</li></ol>",
+            "<ol start=\"3\"><li>third</li><li value=\"9\">ninth</li><li>tenth</li></ol>",
         ));
         assert_eq!(
             pasted.0,
-            "Item\tCost\nHotel\t120\n\n│ First said\n│ \n│ Then said\n\nline one\n  indented\n\nCentered\n\n3. third\n4. fourth"
+            "Item\tCost\nHotel\t120\n\n│ First said\n│ \n│ Then said\n\nline one\n  indented\n\nCentered\n\n3. third\n9. ninth\n10. tenth"
         );
         assert_eq!(style(&pasted, "Item").marks, BOLD);
         assert_eq!(style(&pasted, "  indented").marks, CODE);
@@ -1613,6 +1644,43 @@ mod tests {
             style(&pasted, "Centered").paragraph.align,
             Alignment::Center
         );
+    }
+
+    #[test]
+    fn cells_with_paragraphs_stay_in_their_row() {
+        let pasted = paste(concat!(
+            "<table><tr><td><p>Hotel</p></td><td><div>120</div><div>each</div></td><td>*</td></tr>",
+            "<tr><td><div>Bus</div></td><td></td></tr><tr><td>Taxi<td><p>8</p><tr><td>End</table>",
+            "<table><tr><td>A</td><td><table><tr><td>B</td><td>C</td></tr></table></td></tr></table>",
+        ));
+        assert_eq!(
+            pasted.0,
+            "Hotel\t120\neach\t*\nBus\nTaxi\t8\n\nEnd\nA\nB\tC"
+        );
+    }
+
+    #[test]
+    fn blank_lines_in_a_quote_are_part_of_it() {
+        for (html, text) in [
+            (
+                "<blockquote><div>a</div><div><br></div><div>b</div></blockquote><br>c",
+                "│ a\n│ \n│ b\n\nc",
+            ),
+            (
+                "<blockquote>a<br><br>b<br><br></blockquote>",
+                "│ a\n│ \n│ b",
+            ),
+            ("<blockquote><p>a</p><p>&nbsp;</p></blockquote>", "│ a"),
+        ] {
+            assert_eq!(paste(html).0, text);
+        }
+    }
+
+    #[test]
+    fn isolated_words_keep_their_direction() {
+        let pasted = paste("<p dir=\"rtl\">موعد <bdi dir=\"ltr\">12:30</bdi></p>");
+        let direction = style(&pasted, "12:30").inline_direction;
+        assert_eq!(direction, Some(ParagraphDirection::Ltr));
     }
 
     #[test]

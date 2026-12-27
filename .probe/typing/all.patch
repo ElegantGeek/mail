@@ -1,0 +1,231 @@
+diff --git a/crates/i-slint-backend-winit/Cargo.toml b/crates/i-slint-backend-winit/Cargo.toml
+index c72b9c2..bf85c7a 100644
+--- a/crates/i-slint-backend-winit/Cargo.toml
++++ b/crates/i-slint-backend-winit/Cargo.toml
+@@ -414,6 +414,7 @@ features = [
+     "UIWindowScene",
+     "UIView",
+     "UIViewAnimating",
++    "UIViewController",
+     "UIViewPropertyAnimator",
+     "UIResponder",
+     "UIInterface",
+diff --git a/crates/i-slint-backend-winit/ios/text_input/edit_menu.rs b/crates/i-slint-backend-winit/ios/text_input/edit_menu.rs
+index d6e45ef..094f8d7 100644
+--- a/crates/i-slint-backend-winit/ios/text_input/edit_menu.rs
++++ b/crates/i-slint-backend-winit/ios/text_input/edit_menu.rs
+@@ -134,13 +134,25 @@ impl TextInputView {
+         self.ivars().menu_due.start(TimerMode::SingleShot, delay, move || {
+             let Some(this) = this.load() else { return };
+             match this.menu_target() {
+-                None => {}
+-                target if target == place => this.show_menu(),
++                None if !this.menu_is_asked_for() => {}
++                target if target.is_some() && target == place => this.show_menu(),
+                 _ => this.show_menu_in(WHILE_IT_MOVES),
+             }
+         });
+     }
+ 
++    /// Whether a finger has just asked for the menu, and it hasn't come yet.
++    pub(super) fn menu_is_asked_for(&self) -> bool {
++        self.ivars().touches.borrow().is_asked_for(&self.ivars().client, Instant::now())
++    }
++
++    /// Goes on to show the menu that a finger has just asked for.
++    pub(super) fn show_menu_still(&self) {
++        if self.menu_is_asked_for() {
++            self.show_menu_in(WHILE_IT_MOVES);
++        }
++    }
++
+     fn show_menu(&self) {
+         let Some(target) = self.menu_target() else { return };
+         self.ivars().menu_target.set(Some(target));
+diff --git a/crates/i-slint-backend-winit/ios/text_input/touches.rs b/crates/i-slint-backend-winit/ios/text_input/touches.rs
+index 3dc9bfb..9cac95f 100644
+--- a/crates/i-slint-backend-winit/ios/text_input/touches.rs
++++ b/crates/i-slint-backend-winit/ios/text_input/touches.rs
+@@ -38,6 +38,9 @@ const JUST_BEFORE: Duration = Duration::from_millis(100);
+ /// How long the menu waits after a finger at the cursor. Another tap could follow, and select the
+ /// word.
+ pub(crate) const AT_CURSOR: Duration = Duration::from_millis(250);
++/// How much longer the menu may take to come. The keyboard that a tap brings along can take the text
++/// or its selection from the menu for a moment.
++const COMES_WITHIN: Duration = Duration::from_secs(1);
+ 
+ /// How far down a finger goes ahead of what it drags, so that the line of that shows above it.
+ const AHEAD: f64 = 40.;
+@@ -144,11 +147,20 @@ pub(crate) struct Touches<T> {
+     menu_went: Option<Instant>,
+     /// Where the keyboard corrected a word, and when.
+     corrected: Option<(T, Instant)>,
++    /// The text whose menu a finger has asked for, and until when that may come.
++    asked: Option<(T, Instant)>,
+ }
+ 
+ impl<T> Default for Touches<T> {
+     fn default() -> Self {
+-        Self { finger: None, left: Vec::new(), menu_open: false, menu_went: None, corrected: None }
++        Self {
++            finger: None,
++            left: Vec::new(),
++            menu_open: false,
++            menu_went: None,
++            corrected: None,
++            asked: None,
++        }
+     }
+ }
+ 
+@@ -156,8 +168,9 @@ fn near((x, y): (f32, f32), (other_x, other_y): (f32, f32)) -> bool {
+     (x - other_x).abs() <= SLACK && (y - other_y).abs() <= SLACK
+ }
+ 
+-impl<T: PartialEq> Touches<T> {
++impl<T: Clone + PartialEq> Touches<T> {
+     pub(crate) fn menu_came(&mut self) {
++        self.asked = None;
+         self.menu_open = true;
+     }
+ 
+@@ -185,6 +198,7 @@ impl<T: PartialEq> Touches<T> {
+         menu_was_due: bool,
+         near: Option<Near>,
+     ) {
++        self.asked = None;
+         // Two fingers do something else.
+         if self.finger.take().is_some() {
+             return;
+@@ -322,8 +336,27 @@ impl<T: PartialEq> Touches<T> {
+         }
+     }
+ 
++    /// Whether the menu of a text is still to come, although it couldn't just now.
++    pub(crate) fn is_asked_for(&self, input: &T, now: Instant) -> bool {
++        self.asked.as_ref().is_some_and(|(asked, until)| asked == input && now < *until)
++    }
++
++    /// The text has changed. The menu was for what it was before.
++    pub(crate) fn text_changes(&mut self) {
++        self.asked = None;
++    }
++
+     /// The finger lifts, and the text has done with it what it does.
+     pub(crate) fn lifts(&mut self, id: i32, now: Instant, after: Option<Selected<T>>) -> Menu {
++        let input = after.as_ref().map(|after| after.input.clone());
++        let menu = self.asks_for(id, now, after);
++        if let (Menu::Show { after }, Some(input)) = (menu, input) {
++            self.asked = Some((input, now + after + COMES_WITHIN));
++        }
++        menu
++    }
++
++    fn asks_for(&mut self, id: i32, now: Instant, after: Option<Selected<T>>) -> Menu {
+         let Some(finger) = self.finger.take_if(|finger| finger.id == id) else {
+             return Menu::Leave;
+         };
+diff --git a/crates/i-slint-backend-winit/ios/text_input.rs b/crates/i-slint-backend-winit/ios/text_input.rs
+index dd44d85..35618af 100644
+--- a/crates/i-slint-backend-winit/ios/text_input.rs
++++ b/crates/i-slint-backend-winit/ios/text_input.rs
+@@ -29,7 +29,7 @@ use i_slint_core::animations::Instant as SlintInstant;
+ use i_slint_core::input::{InternalKeyEvent, KeyEvent, KeyEventType, key_codes};
+ use i_slint_core::item_tree::{ItemRc, ItemWeak, ParentItemTraversalMode};
+ use i_slint_core::items::{
+-    CapitalizationMode, InputMethodHints, InputType, TextCursorAffinity, TextInput,
++    CapitalizationMode, FocusReason, InputMethodHints, InputType, TextCursorAffinity, TextInput,
+ };
+ use i_slint_core::lengths::{LogicalPoint, LogicalRect};
+ use i_slint_core::timers::{Timer, TimerMode};
+@@ -124,6 +124,7 @@ impl InputMethod {
+                     let is_empty = view.document().len() == 0;
+                     let client = view.ivars().client.clone();
+                     self.touches.borrow_mut().comes_to_text(client, is_empty);
++                    view.show_menu_still();
+                 }
+                 match self.finger_lifts.get() {
+                     true => self.keyboard_is_due.set(true),
+@@ -929,6 +930,15 @@ define_class!(
+             self.with_text_input(|_, _, _| ()).is_some()
+         }
+ 
++        #[unsafe(method(resignFirstResponder))]
++        fn resign_first_responder(&self) -> bool {
++            let resigns: bool = unsafe { msg_send![super(self), resignFirstResponder] };
++            if resigns && !self.ivars().is_left.get() {
++                self.keyboard_went();
++            }
++            resigns
++        }
++
+         /// Passes over winit's view, which has a keyboard of its own. It would get what this one
+         /// gives back, and the keyboard would stay while no text input has the focus.
+         #[unsafe(method_id(nextResponder))]
+@@ -1422,6 +1432,34 @@ impl TextInputView {
+         self.setAlpha(0.);
+     }
+ 
++    /// The view had to give the keyboard up while its text input has the focus. An iPad's keyboard
++    /// has a key that puts it away, for one. As in UIKit's own fields and in browsers, the text
++    /// input loses the focus then. What iOS shows over the window, such as a file picker, gives the
++    /// keyboard back by itself.
++    fn keyboard_went(&self) {
++        let Some(adapter) = self.ivars().window_adapter.upgrade() else { return };
++        let view = WeakId::from(self);
++        // Another view may only have it for a moment, as in `finish_composition`.
++        let context = WindowInner::from_pub(adapter.window()).context();
++        context.single_shot(Default::default(), move || {
++            let Some(view) = view.load() else { return };
++            let shows = view.window().is_some_and(|window| {
++                let root = window.rootViewController();
++                window.isKeyWindow()
++                    && root.is_none_or(|root| root.presentedViewController().is_none())
++            });
++            if shows && !view.isFirstResponder() && super::is_active() {
++                view.with_text_input(|_, item, adapter| {
++                    WindowInner::from_pub(adapter.window()).set_focus_item(
++                        item,
++                        false,
++                        FocusReason::Programmatic,
++                    );
++                });
++            }
++        });
++    }
++
+     fn document(&self) -> Rc<Document> {
+         self.ivars().document.borrow().clone()
+     }
+@@ -1478,6 +1516,10 @@ impl TextInputView {
+             if !is_told && self.isFirstResponder() {
+                 self.tell_later(last, of_text);
+             }
++            match of_text {
++                true => self.ivars().touches.borrow_mut().text_changes(),
++                false => self.show_menu_still(),
++            }
+         }
+ 
+         let other_type = self.ivars().input_type.replace(input_type) != input_type;
+diff --git a/crates/i-slint-backend-winit/ios.rs b/crates/i-slint-backend-winit/ios.rs
+index 9b1f344..cef7f7e 100644
+--- a/crates/i-slint-backend-winit/ios.rs
++++ b/crates/i-slint-backend-winit/ios.rs
+@@ -23,7 +23,15 @@ pub(crate) use virtual_keyboard::{KeyboardNotifications, register_keyboard_notif
+ 
+ /// Metal rejects GPU work from an app in the background, see #14086.
+ pub(crate) fn is_in_background() -> bool {
++    application_state() == objc2_ui_kit::UIApplicationState::Background
++}
++
++/// Whether the application has the screen, and nothing of iOS's lies over it.
++pub(crate) fn is_active() -> bool {
++    application_state() == objc2_ui_kit::UIApplicationState::Active
++}
++
++fn application_state() -> objc2_ui_kit::UIApplicationState {
+     let mtm = objc2::MainThreadMarker::new().expect("UIKit is only accessible on the main thread");
+     objc2_ui_kit::UIApplication::sharedApplication(mtm).applicationState()
+-        == objc2_ui_kit::UIApplicationState::Background
+ }

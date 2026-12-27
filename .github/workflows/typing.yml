@@ -1,0 +1,37 @@
+name: The edges of Apple's own text view
+
+# Temporary, on a throwaway branch: Apple's own text fields, to compare the app's with. It needs no secret.
+on:
+  push:
+    branches: [tmp/probe-ios-menu]
+permissions:
+  contents: read
+concurrency:
+  group: probe-ios-menu
+  cancel-in-progress: true
+jobs:
+  typing:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: edges26, os: macos-15-intel, system: "26.2", device: iPhone-16, xcode: /Applications/Xcode_26.3.app/Contents/Developer, parts: "edges-theirs" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: bash .probe/typing/typing.sh
+        env:
+          PARTS: ${{ matrix.parts }}
+          SYSTEM: ${{ matrix.system }}
+          DEVICE: ${{ matrix.device }}
+          DEVELOPER_DIR: ${{ matrix.xcode }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: typing-${{ matrix.name }}
+          path: out
+          retention-days: 5

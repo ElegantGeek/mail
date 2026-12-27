@@ -1,0 +1,94 @@
+diff --git a/crates/i-slint-backend-winit/ios/keyboard_animator.rs b/crates/i-slint-backend-winit/ios/keyboard_animator.rs
+index 746a70b..23da095 100644
+--- a/crates/i-slint-backend-winit/ios/keyboard_animator.rs
++++ b/crates/i-slint-backend-winit/ios/keyboard_animator.rs
+@@ -44,6 +44,7 @@ define_class!(
+                     super::virtual_keyboard::rect_intersects(content_view.bounds(), this.view.frame())
+                 });
+                 if !in_window {
++                    this.view.setFrame(NSRect::ZERO);
+                     (this.callback)(NSRect::ZERO);
+                 }
+             }
+@@ -119,6 +120,19 @@ impl KeyboardCurveSampler {
+         Self { view, target, mtm }
+     }
+ 
++    /// Where the keyboard shows in the window now, also on its way.
++    pub(crate) fn shown_at(&self) -> Option<NSRect> {
++        let layer = self.view.layer();
++        let frame = unsafe { layer.presentationLayer() }.unwrap_or(layer).frame();
++        let window = self.view.superview()?.bounds();
++        super::virtual_keyboard::rect_intersects(window, frame).then_some(frame)
++    }
++
++    /// Whether the keyboard is there, or on its way there.
++    pub(crate) fn goes_to(&self, end: NSRect) -> bool {
++        self.view.frame() == end
++    }
++
+     pub(crate) fn start(
+         &self,
+         duration: f64,
+diff --git a/crates/i-slint-backend-winit/ios/virtual_keyboard.rs b/crates/i-slint-backend-winit/ios/virtual_keyboard.rs
+index 3eacc4f..f45b81c 100644
+--- a/crates/i-slint-backend-winit/ios/virtual_keyboard.rs
++++ b/crates/i-slint-backend-winit/ios/virtual_keyboard.rs
+@@ -5,7 +5,8 @@ use std::{cell::RefCell, collections::HashMap, ptr::NonNull, rc::Weak};
+ 
+ use block2::RcBlock;
+ use objc2_foundation::{
+-    NSNotification, NSNotificationCenter, NSNumber, NSOperationQueue, NSRect, NSValue,
++    NSNotification, NSNotificationCenter, NSNumber, NSOperationQueue, NSPoint, NSRect, NSSize,
++    NSValue,
+ };
+ use objc2_ui_kit::{UICoordinateSpace, UIScreen, UIViewAnimationCurve};
+ use raw_window_handle::HasWindowHandle;
+@@ -119,19 +120,35 @@ fn handle_keyboard_notification<'a>(
+                 continue;
+             };
+             let view = unsafe { &*(window_handle.ui_view.as_ptr() as *const objc2_ui_kit::UIView) };
+-            let frame_begin = view.convertRect_fromCoordinateSpace(frame_begin, &coordinate_space);
+-            let frame_end = view.convertRect_fromCoordinateSpace(frame_end, &coordinate_space);
++            let in_window = |frame| view.convertRect_fromCoordinateSpace(frame, &coordinate_space);
++            // iOS doesn't always tell where the keyboard comes from or goes to. The frame has no
++            // height then, and its place means nothing.
++            let told = |frame: NSRect| (frame.size.height > 0.).then(|| in_window(frame));
++            let below_screen = |keyboard: NSRect| {
++                NSRect::new(
++                    NSPoint::new(keyboard.min().x, in_window(coordinate_space.bounds()).max().y),
++                    NSSize::new(keyboard.size.width, 0.),
++                )
++            };
++            adapter.with_keyboard_curve_sampler(|kcs| {
++                let begin = told(frame_begin).or_else(|| kcs.shown_at());
++                let end = told(frame_end)
++                    .unwrap_or_else(|| below_screen(begin.unwrap_or(NSRect::ZERO)));
++                let begin = begin.unwrap_or_else(|| below_screen(end));
+ 
+-            // Assumes that the keyboard animation doesn't pass over the window without
+-            // starting or ending while intersecting.
+-            // Although, in this strange edge case we should probably ignore the keyboard anyways.
+-            if rect_intersects(view.bounds(), frame_begin)
+-                || rect_intersects(view.bounds(), frame_end)
+-            {
+-                adapter.with_keyboard_curve_sampler(|kcs| {
+-                    kcs.start(animation_duration, curve, frame_begin, frame_end);
+-                });
+-            }
++                // iOS 27 tells of a keyboard that comes once more while it is on its way or there.
++                let moves = told(frame_begin).is_some_and(|begin| begin != end);
++                if !moves && kcs.goes_to(end) {
++                    return;
++                }
++
++                // Assumes that the keyboard animation doesn't pass over the window without
++                // starting or ending while intersecting.
++                // Although, in this strange edge case we should probably ignore the keyboard anyways.
++                if rect_intersects(view.bounds(), begin) || rect_intersects(view.bounds(), end) {
++                    kcs.start(animation_duration, curve, begin, end);
++                }
++            });
+         }
+     }
+ 

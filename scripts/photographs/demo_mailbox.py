@@ -6,8 +6,9 @@ What the mailbox holds comes from resources/screenshots, as in the drawn
 screenshots. Its week is the one the open message reports on.
 """
 import datetime, json, sqlite3, time
+from email import message_from_bytes
 from email.message import EmailMessage
-from email.policy import SMTP
+from email.policy import SMTP, default
 from email.utils import format_datetime
 from pathlib import Path
 from demo_server import Message, Server
@@ -27,9 +28,12 @@ FOLDERS = {"Sent": r"\Sent", "Archive": r"\Archive", "Junk": r"\Junk", "Trash": 
 
 def pdf(title):
     """A page with a title, small and whole."""
-    text = f"BT /F1 20 Tf 72 720 Td ({title}) Tj ET".encode()
+    return page(f"BT /F1 20 Tf 72 720 Td ({title}) Tj ET".encode())
+
+
+def page(text, size=b"612 792"):
     parts = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
-             b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+             b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 %s]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>" % size,
              b"<</Length %d>>stream\n%s\nendstream" % (len(text), text), b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
     out, places = b"%PDF-1.4\n", []
     for number, part in enumerate(parts, 1):
@@ -53,7 +57,7 @@ def when(words):
 class Mailbox:
     def __init__(self, pictures, log=None):
         self.pictures, self.log = Path(pictures), log
-        self.server, self.count = None, 0
+        self.server, self.count, self.answered = None, 0, False
         self.folders = {address: {"INBOX": [], **{name: [] for name in FOLDERS}} for address in ACCOUNTS.values()}
         self.folders[ACCOUNTS["Flectar Support"]]["Customers"] = []
 
@@ -112,6 +116,26 @@ class Mailbox:
             message["From"], message["To"], message["Subject"] = sender, to, subject
             message.set_content("Hello,\n\nplease see below.\n")
             self.put(address, folder, message, when(day), *flags.split())
+
+    def answer(self):
+        """The open message becomes the newest of a conversation: last week's
+        report and what Alex wrote to it arrive too."""
+        self.answered = True
+        report = next(raw for _, raw, _ in self.folders[ACCOUNTS["Flectar"]]["INBOX"] if b"Subject: Your weekly traffic report" in raw)
+        newest = message_from_bytes(report, policy=default)
+        for folder, sender, to, subject, day, words in [
+            ("INBOX", newest["From"], newest["To"], newest["Subject"], "Sep 1", "Last week's traffic report is ready to review."),
+            ("Sent", f"Alex Morgan <{ACCOUNTS['Flectar']}>", newest["From"], f"Re: {newest['Subject']}", "Sep 7",
+             "Thanks, the new caching rules seem to be working well."),
+        ]:
+            message = EmailMessage()
+            message["From"], message["To"], message["Subject"] = sender, to, subject
+            message["References"] = newest["Message-ID"]
+            message.set_content(words + "\n")
+            self.put(ACCOUNTS["Flectar"], folder, message, when(day), "\\Seen")
+            date, raw, flags = self.folders[ACCOUNTS["Flectar"]][folder][-1]
+            box = self.server.accounts[ACCOUNTS["Flectar"]][folder]
+            box.append(Message(len(box) + 1, raw, date, flags))
 
     def start(self):
         self.fill()
@@ -176,12 +200,12 @@ def fetched(store, count):
     return ask(store, "SELECT count(*) FROM messages WHERE body_state = 'cached'")[0][0] >= count
 
 
-def tabs(store):
-    """The three tabs, as the app keeps them."""
+def tabs(store, *more):
+    """The three tabs, as the app keeps them, and those of more conversations."""
     def thread(subject):
         return ask(store, "SELECT thread_id FROM messages WHERE subject = ?", subject)[0][0]
     def mail(subject):
         return {"location": {"workspace": "mail", "scope": "Unified Inbox", "conversation": thread(subject)}, "title": subject}
     return {"active": 0, "tabs": [
-        mail("Your weekly traffic report"), mail("Dependabot resolved 3 alerts"),
+        mail("Your weekly traffic report"), mail("Dependabot resolved 3 alerts"), *map(mail, more),
         {"location": {"workspace": "calendar", "date": f"{TODAY:%Y-%m-%d}", "mode": "month"}, "title": "Calendar"}]}

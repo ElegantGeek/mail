@@ -252,8 +252,9 @@ types text elsewhere. Give a new command an item there.
 **Badge** (`badge.slint`) shows a short status or count beside what it
 describes, such as a folder's unread count, This device or Paid. As
 shadcn's Badge, it has the control corners and 12 px medium text, and it's
-20 px tall. `neutral` is a count or a plain fact, `accent` what's current or
-new, `solid` a strong label such as a calendar's provider, and `destructive` a
+20 px tall. `neutral` is a count or a plain fact, `word` a fact that has to be
+read, such as Draft, in the color of the text, `accent` what's current or new,
+`solid` a strong label such as a calendar's provider, and `destructive` a
 problem. The accent tint is see-through, so a selected row's count still
 shows.
 
@@ -1304,8 +1305,8 @@ The Linux app stores show the ones of GNOME (`resources/com.flectar.mail.metainf
 AltStore and SideStore show those of the iPhone and the iPad (`scripts/ios-release.py`),
 in the app's own look first, since the app starts in it.
 
-`looks/apple-light.png` and `looks/apple-dark.png` are still drawn ones, until a
-release's photographs take their place.
+`looks/apple-light.png` and `looks/apple-dark.png` show the app as built after
+0.1.0-beta.2, until the next release's photographs take their place.
 
 A desktop is set up as on a new computer: its own wallpaper, its own window buttons
 and, for Omarchy, exactly the fonts Omarchy installs. GNOME has the fonts that stand in

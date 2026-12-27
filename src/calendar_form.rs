@@ -3,7 +3,7 @@
 use crate::{
     AppWindow, CalendarDescription, CalendarEditorForm, ComposeEditorTile, EventReminders,
     compose_editor::{ComposeEditorStyle, LazyComposeEditor},
-    rich_compose::{ComposeSelection, RichComposeDocument},
+    rich_compose::{ComposeSelection, Markdown, RichComposeDocument},
 };
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, TimeZone};
 use flectar_mail_core::calendar::editor::{EventEditorDetails, EventEditorPatch};
@@ -773,6 +773,14 @@ impl CalendarForm {
         }
     }
 
+    /// The description shows in place of what its field holds, which has the focus now.
+    fn shows_in_field(&self, app: &AppWindow) {
+        crate::input_method::shows_in_field(
+            app.window(),
+            LazyComposeEditor::drawn_text(&self.surface, || false),
+        );
+    }
+
     fn apply(&mut self, app: &AppWindow) {
         let ui = app.global::<CalendarDescription>();
         let selection = self.document.selection();
@@ -812,16 +820,20 @@ impl CalendarForm {
         if ui.get_editor_width() < 1.0 {
             return;
         }
-        let rendered = self.surface.borrow_mut().render(
-            &self.document,
-            self.document.selection(),
-            ui.get_editor_width(),
-            ui.get_viewport_height(),
-            ui.get_scroll_y(),
-            app.window().scale_factor(),
-            Self::style(app),
-            &ui.get_preedit(),
-        );
+        let rendered = {
+            let mut surface = self.surface.borrow_mut();
+            surface.put_cursor_in_preedit(crate::input_method::cursor_in_word(app.window()));
+            surface.render(
+                &self.document,
+                self.document.selection(),
+                ui.get_editor_width(),
+                ui.get_viewport_height(),
+                ui.get_scroll_y(),
+                app.window().scale_factor(),
+                Self::style(app),
+                &ui.get_preedit(),
+            )
+        };
         let tiles = rendered
             .tiles
             .into_iter()
@@ -927,7 +939,18 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
             if let Some(app) = weak.upgrade()
                 && let Ok(mut state) = kept.try_borrow_mut()
             {
-                state.document.synchronize(&text, anchor, cursor);
+                if app.global::<CalendarDescription>().get_pasting() {
+                    state.document.synchronize(&text, anchor, cursor);
+                } else {
+                    let markdown = if app.get_compose_markdown() {
+                        Markdown::Description
+                    } else {
+                        Markdown::Off
+                    };
+                    state
+                        .document
+                        .type_text(&text, anchor, cursor, "", markdown);
+                }
                 state.apply(&app);
             }
         });
@@ -943,12 +966,18 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
             {
                 state.document.update_selection(anchor, cursor);
                 state.apply(&app);
-                crate::input_method::shows_in_field(
-                    app.window(),
-                    LazyComposeEditor::drawn_text(&state.surface),
-                );
+                state.shows_in_field(&app);
             }
         });
+    let weak = app.as_weak();
+    let kept = state.clone();
+    app.global::<CalendarDescription>().on_focused(move || {
+        if let Some(app) = weak.upgrade()
+            && let Ok(state) = kept.try_borrow()
+        {
+            state.shows_in_field(&app);
+        }
+    });
     let weak = app.as_weak();
     let kept = state.clone();
     app.global::<CalendarDescription>().on_format(move |kind| {
@@ -1015,6 +1044,8 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 let CalendarForm {
                     document, surface, ..
                 } = &mut *state;
+                let waited =
+                    i_slint_core::window::WindowInner::from_pub(app.window()).time_since_press();
                 let selected = surface.borrow_mut().handle_pointer(
                     document,
                     selection,
@@ -1027,6 +1058,7 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                     &kind,
                     shift,
                     touch,
+                    waited,
                 );
                 if let Some(selected) = selected {
                     document.update_selection(selected.start, selected.end);
@@ -1035,7 +1067,8 @@ pub(crate) fn install(app: &AppWindow) -> Rc<RefCell<CalendarForm>> {
                 drop(state);
                 #[cfg(mobile)]
                 match kind.as_str() {
-                    "down" => crate::input_method::text_pressed(app.window()),
+                    "land" | "down" | "touch" => crate::input_method::text_pressed(app.window()),
+                    "hold" => crate::input_method::text_held(app.window()),
                     "up" => crate::input_method::show_keyboard_again(app.window()),
                     _ => {}
                 }
@@ -1887,6 +1920,36 @@ mod tests {
             turn_wheel(app, &form, true, -200.0);
         }
         panic!("the wheel didn't reach it: {}", scroll_diagnostics(app));
+    }
+
+    #[test]
+    fn lists_start_as_you_type_in_a_description() {
+        let (_window, app, form) = shown_form("Agenda");
+        let description = app.global::<CalendarDescription>();
+        let edit = |text: &str, caret: i32| description.invoke_edited(text.into(), caret, caret);
+        edit("-Agenda", 1);
+        edit("- Agenda", 2);
+        assert_eq!(description.get_text(), "• Agenda");
+        // Backspace there deletes in the text field first.
+        edit("•Agenda", 3);
+        assert_eq!(description.get_text(), "- Agenda");
+        assert_eq!(form.borrow().document.text(), "- Agenda");
+
+        edit("*Agenda", 1);
+        edit("*Agenda*", 8);
+        assert_eq!(description.get_text(), "*Agenda*", "Markdown is off");
+        app.set_compose_markdown(true);
+        edit("Agenda", 0);
+        edit("*Agenda", 1);
+        edit("*Agenda*", 8);
+        assert_eq!(description.get_text(), "Agenda");
+        assert!(form.borrow().document.body_html().unwrap().contains("<em>"));
+
+        edit("Agenda", 0);
+        edit("-Agenda", 1);
+        description.set_pasting(true);
+        edit("- Agenda", 2);
+        assert_eq!(description.get_text(), "- Agenda");
     }
 
     // Ending the app asks about an event as closing its editor does, and goes

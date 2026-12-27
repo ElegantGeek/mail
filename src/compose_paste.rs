@@ -11,7 +11,7 @@
 #[path = "compose_paste/draft.rs"]
 pub(crate) mod draft;
 
-use crate::email_document::take_pictures;
+use crate::email_document::{inline_style_sheets, take_pictures};
 use crate::rich_compose::paragraph::HtmlParagraph;
 use crate::rich_compose::{
     BOLD, CODE, CharacterStyle, ComposeStyleRun, Embed, FontFamily, ITALIC, InlineImage,
@@ -21,7 +21,12 @@ use crate::rich_compose::{
 use html5ever::tokenizer::{
     BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, states::RawKind,
 };
-use std::{cell::RefCell, ops::Range, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, HashSet},
+    ops::Range,
+    sync::Arc,
+};
 
 /// Clipboard HTML larger than this pastes as plain text: reading it would hold up typing.
 pub const MAX_HTML_BYTES: usize = 4 << 20;
@@ -63,16 +68,19 @@ pub(crate) fn picture_files(html: &str) -> Vec<Arc<[u8]>> {
 }
 
 fn read_styled(html: &str, base: &CharacterStyle) -> Option<(String, Vec<ComposeStyleRun>)> {
-    let parts = parts(html);
+    let mut parts = parts(html);
+    take_sheet_margins_off(&mut parts);
     let marked = is_marked(&parts);
     // Mail written in Outlook spaces its paragraphs with empty ones, in a style sheet that takes
     // their margins off, which a copy can leave out: there, each paragraph is a line.
     let paragraph_breaks = if has_empty_paragraph(&parts) { 1 } else { 2 };
-    let mut reader = Reader::new(!marked, paragraph_breaks);
-    for part in parts {
-        reader.part(part);
-    }
-    reader.finish(base)
+    Reader::new(!marked, paragraph_breaks)
+        .read(|reader| {
+            for part in &parts {
+                reader.part(part);
+            }
+        })
+        .finish(base)
 }
 
 /// The HTML that was copied, when it lays what it holds out in a way the composer's lines
@@ -421,7 +429,97 @@ fn is_marked(parts: &[Part]) -> bool {
         .any(|part| matches!(part, Part::Comment(text) if text.trim() == "StartFragment"))
 }
 
-/// Whether a paragraph holds no text, only spaces.
+/// Writes on each paragraph that the style sheets among `parts` leave without margins that it
+/// has none. Sheets of a message too large to read them, by the limits of
+/// [`inline_style_sheets`], are left out, and its paragraphs keep their space.
+fn take_sheet_margins_off(parts: &mut [Part]) {
+    const NUMBER: &str = "data-paragraph";
+    let has = |wanted: &str| {
+        parts
+            .iter()
+            .any(|part| matches!(part, Part::Start { name, .. } if name == wanted))
+    };
+    if !has("style") || !has("p") {
+        return;
+    }
+    // A copy that is only read here, without the files of its pictures. Each paragraph has its
+    // number in it, as HTML can end one early and start others, such as at a list.
+    let mut html = String::new();
+    let mut paragraphs = 0..;
+    let mut in_sheet = false;
+    for part in parts.iter() {
+        match part {
+            Part::Start {
+                name, attributes, ..
+            } => {
+                in_sheet = name == "style";
+                let number = (name == "p")
+                    .then(|| paragraphs.next())
+                    .flatten()
+                    .map(|number: usize| number.to_string());
+                let attributes: Vec<_> = attributes
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), take_pictures(value).0))
+                    .collect();
+                // The first of two attributes with one name counts.
+                let numbered = number.iter().map(|number| (NUMBER, number.as_str()));
+                let attributes = attributes
+                    .iter()
+                    .map(|(name, value)| (*name, value.as_str()));
+                push_start_tag(&mut html, name, numbered.chain(attributes));
+            }
+            Part::End(name) => {
+                in_sheet = false;
+                html.push_str("</");
+                html.push_str(name);
+                html.push('>');
+            }
+            Part::Text(text) if in_sheet => html.push_str(&take_pictures(text).0),
+            Part::Text(text) => push_text(&mut html, text),
+            Part::Comment(_) => {}
+        }
+    }
+    let Some(inlined) = inline_style_sheets(&html) else {
+        return;
+    };
+    let without_margins: HashSet<usize> = self::parts(&inlined)
+        .iter()
+        .filter_map(|part| {
+            let Part::Start {
+                name, attributes, ..
+            } = part
+            else {
+                return None;
+            };
+            let attribute = |wanted: &str| {
+                attributes
+                    .iter()
+                    .find(|(name, _)| name == wanted)
+                    .map(|(_, value)| value.as_str())
+            };
+            let number = attribute(NUMBER).filter(|_| name == "p")?.parse().ok()?;
+            let style = attribute("style")?;
+            apply_css(style, &mut Look::default(), NORMAL_PX, &mut false).then_some(number)
+        })
+        .collect();
+    let paragraphs = parts.iter_mut().filter_map(|part| match part {
+        Part::Start {
+            name, attributes, ..
+        } if name == "p" => Some(attributes),
+        _ => None,
+    });
+    for (number, attributes) in paragraphs.enumerate() {
+        if !without_margins.contains(&number) {
+            continue;
+        }
+        match attributes.iter_mut().find(|(name, _)| name == "style") {
+            Some((_, style)) => style.push_str(";margin:0"),
+            None => attributes.push(("style".into(), "margin:0".into())),
+        }
+    }
+}
+
+/// Whether a paragraph holds neither text nor a picture, only spaces.
 fn has_empty_paragraph(parts: &[Part]) -> bool {
     let mut paragraph_has_text = None;
     for part in parts {
@@ -437,6 +535,9 @@ fn has_empty_paragraph(parts: &[Part]) -> bool {
                     return true;
                 }
                 paragraph_has_text = None;
+            }
+            Part::Start { name, .. } if name == "img" && paragraph_has_text.is_some() => {
+                paragraph_has_text = Some(true);
             }
             Part::Text(text)
                 if paragraph_has_text.is_some()
@@ -520,6 +621,10 @@ struct Look {
     px: f32,
     family: Option<FontFamily>,
     paragraph: HtmlParagraph,
+    /// Whether it is in a table with columns, whose lines aren't aligned.
+    in_columns: bool,
+    /// Whether it is in a row that reads from the right.
+    from_right: bool,
     preformatted: bool,
     hidden: bool,
 }
@@ -535,9 +640,26 @@ impl Default for Look {
             px: NORMAL_PX,
             family: None,
             paragraph: HtmlParagraph::default(),
+            in_columns: false,
+            from_right: false,
             preformatted: false,
             hidden: false,
         }
+    }
+}
+
+impl Look {
+    /// How text in it looks. Columns that begin on the right do so in each line, so text of the
+    /// other direction has that only in itself.
+    fn of_text(mut self) -> Self {
+        if self.in_columns && self.from_right {
+            let own = self.paragraph.direction;
+            self.paragraph.direction = ParagraphDirection::Rtl;
+            if own == ParagraphDirection::Ltr {
+                self.inline_direction.get_or_insert(own);
+            }
+        }
+        self
     }
 }
 
@@ -571,6 +693,105 @@ struct List {
     next: u64,
 }
 
+/// The most columns a cell can go over, and in which cells keep others out of the rows below.
+const MOST_COLUMNS: usize = 100;
+
+/// A table, or the cells outside of any. Each row is a line, with tabs between its cells.
+#[derive(Default)]
+struct Table {
+    rows: Vec<Row>,
+    /// Whether the last row is still being read, and its last cell.
+    in_row: bool,
+    in_cell: bool,
+    /// For how many rows, from this one on, a cell takes each column.
+    taken: Vec<usize>,
+    /// Whether it is in a cell of another table.
+    is_nested: bool,
+    /// Whether it goes on in the line of that cell, as one with a single row of text does.
+    is_inline: bool,
+    /// The direction it was given, which its columns have.
+    direction: ParagraphDirection,
+    /// Whether it reads from the right.
+    from_right: bool,
+}
+
+#[derive(Default)]
+struct Row {
+    cells: Vec<Cell>,
+    /// How many pieces were written before it.
+    start: usize,
+    /// Whether it holds anything that takes a line, if only a space or a line break.
+    has_line: bool,
+    /// Whether it is a blank line.
+    is_blank: bool,
+    /// Whether its cells are in columns, rather than one that all of the text is in.
+    has_columns: bool,
+    /// The direction of its first letters.
+    direction: Option<ParagraphDirection>,
+}
+
+struct Cell {
+    /// The columns it goes over.
+    columns: Range<usize>,
+    /// Which of all pieces of text are in it.
+    texts: Range<usize>,
+    /// How many tabs go before its text.
+    tabs: usize,
+}
+
+impl Cell {
+    fn has_text(&self) -> bool {
+        !self.texts.is_empty()
+    }
+}
+
+impl Table {
+    /// Finds out how it reads, once it is known which cells have text.
+    fn lay_out(&mut self) {
+        let begun: BTreeSet<usize> = self
+            .rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .map(|cell| cell.columns.start)
+            .collect();
+        // The first columns take no tabs when no cell has text there, as in a signature with its
+        // logo on the left. A heading across the table is in none of them.
+        let is_wide = |cell: &Cell| begun.range(cell.columns.clone()).count() > 1;
+        let filled: BTreeSet<usize> = self
+            .rows
+            .iter()
+            .filter(|row| !matches!(row.cells.as_slice(), [cell] if is_wide(cell)))
+            .flat_map(|row| &row.cells)
+            .filter(|cell| cell.has_text())
+            .map(|cell| cell.columns.start)
+            .collect();
+        let first = filled.first().copied().unwrap_or(0);
+        // One without a direction reads as its first letters do.
+        let reads = match self.direction {
+            ParagraphDirection::Auto => self.rows.iter().find_map(|row| row.direction),
+            given => Some(given),
+        };
+        self.from_right = reads == Some(ParagraphDirection::Rtl);
+        let mut rows_with_text = 0;
+        for row in &mut self.rows {
+            let mut cells = row.cells.iter().filter(|cell| cell.has_text());
+            let is_heading = cells.next().is_some_and(is_wide) && cells.next().is_none();
+            row.has_columns = filled.len() > 1 && !is_heading;
+            let mut before = first;
+            for cell in row.cells.iter_mut().filter(|cell| cell.has_text()) {
+                let start = cell.columns.start;
+                cell.tabs = begun.range(before.min(start)..start).count();
+                before = start;
+            }
+            let has_text = row.cells.iter().any(Cell::has_text);
+            let last = row.cells.last().map_or(0, |cell| cell.columns.start);
+            row.is_blank = !has_text && (row.has_line || last > first);
+            rows_with_text += usize::from(has_text);
+        }
+        self.is_inline = self.is_nested && rows_with_text < 2;
+    }
+}
+
 struct Reader {
     open: Vec<Element>,
     text: String,
@@ -588,8 +809,22 @@ struct Reader {
     quote_has_text: bool,
     /// How many quotes are around the text written last.
     quotes_around_last: usize,
-    /// Cells written in the table row being read.
-    cells: usize,
+    /// The tables so far, of which the first is for cells outside of any.
+    tables: Vec<Table>,
+    /// Those being read, innermost last.
+    open_tables: Vec<usize>,
+    /// The same tables as an earlier reading found them, if there was one.
+    known: Vec<Table>,
+    /// Tabs to write before the next text, each as what is around its cell looks.
+    tabs: Vec<Look>,
+    /// How many pieces were written before the cell being read, when it goes on in a line.
+    cell_start: Option<usize>,
+    /// How many pieces were written.
+    written: usize,
+    /// How many of those are text, and not only a space.
+    texts: usize,
+    /// Whether a list, a quote or a table ended the text so far, which nothing goes on.
+    ends_block: bool,
     /// Whether the text being read was copied, rather than what holds it.
     copying: bool,
     /// Inside a Word conditional comment that holds its own list bullets.
@@ -619,7 +854,14 @@ impl Reader {
             quotes: 0,
             quote_has_text: false,
             quotes_around_last: 0,
-            cells: 0,
+            tables: vec![Table::default()],
+            open_tables: vec![0],
+            known: Vec::new(),
+            tabs: Vec::new(),
+            cell_start: None,
+            written: 0,
+            texts: 0,
+            ends_block: false,
             copying,
             in_conditional: false,
             paragraph_breaks,
@@ -629,22 +871,42 @@ impl Reader {
         }
     }
 
+    /// Reads with `read`, and once more when that found a table: how one reads depends on which
+    /// of its cells have text.
+    fn read(mut self, read: impl Fn(&mut Self)) -> Self {
+        let mut again = Self {
+            draft: self.draft,
+            ..Self::new(self.copying, self.paragraph_breaks)
+        };
+        read(&mut self);
+        if self.tables.iter().all(|table| table.rows.is_empty()) {
+            return self;
+        }
+        self.close(0);
+        for table in &mut self.tables {
+            table.lay_out();
+        }
+        again.known = self.tables;
+        read(&mut again);
+        again
+    }
+
     fn look(&self) -> Look {
         self.open
             .last()
             .map_or_else(Look::default, |element| element.look.clone())
     }
 
-    fn part(&mut self, part: Part) {
+    fn part(&mut self, part: &Part) {
         match part {
             Part::Start {
                 name, attributes, ..
-            } => self.start(name, &attributes),
-            Part::End(name) => self.end(&name),
+            } => self.start(name, attributes),
+            Part::End(name) => self.end(name),
             Part::Text(text) => {
-                let look = self.look();
+                let look = self.look().of_text();
                 if self.copying && !look.hidden && !self.in_conditional {
-                    self.text_in(&text, &look);
+                    self.text_in(text, &look);
                 }
             }
             Part::Comment(comment) => {
@@ -662,16 +924,16 @@ impl Reader {
         }
     }
 
-    fn start(&mut self, name: String, attributes: &[(String, String)]) {
+    fn start(&mut self, name: &str, attributes: &[(String, String)]) {
         let attribute = |wanted: &str| {
             attributes
                 .iter()
                 .find(|(name, _)| name == wanted)
                 .map(|(_, value)| value.as_str())
         };
-        match name.as_str() {
+        match name {
             "br" => {
-                let look = self.look();
+                let look = self.look().of_text();
                 if self.copying && !look.hidden && !self.in_conditional {
                     self.line_break(&look);
                 }
@@ -683,7 +945,7 @@ impl Reader {
             }
             // Images whose file the HTML holds come along. Others are on the web, and wait.
             "img" => {
-                let look = self.look();
+                let look = self.look().of_text();
                 if self.copying && !look.hidden && !self.in_conditional {
                     let alt = attribute("alt").unwrap_or_default();
                     let src = attribute("src").map(str::trim).unwrap_or_default();
@@ -706,6 +968,12 @@ impl Reader {
             }
             "wbr" | "meta" | "link" | "input" | "col" | "area" | "base" | "embed" | "param"
             | "source" | "track" | "basefont" => return,
+            // These end the cell, row or group of rows before them, whose end tags can be left out.
+            "td" | "th" => self.close_in_table(&["td", "th"]),
+            "tr" => self.close_in_table(&["tr", "td", "th"]),
+            "thead" | "tbody" | "tfoot" => {
+                self.close_in_table(&["thead", "tbody", "tfoot", "tr", "td", "th"]);
+            }
             _ => {}
         }
 
@@ -713,7 +981,7 @@ impl Reader {
         let mut breaks = 0;
         let mut list = false;
         let mut quote = false;
-        match name.as_str() {
+        match name {
             "b" | "strong" => look.marks |= BOLD,
             "i" | "em" | "cite" | "dfn" | "var" => look.marks |= ITALIC,
             "u" | "ins" => look.marks |= UNDERLINE,
@@ -745,7 +1013,7 @@ impl Reader {
             }
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                 look.marks |= BOLD;
-                look.px = match name.as_str() {
+                look.px = match name {
                     "h1" => 32.0,
                     "h2" => 24.0,
                     "h3" => 18.72,
@@ -774,24 +1042,11 @@ impl Reader {
                 look.paragraph.attributes(None, Some("center"));
                 breaks = 1;
             }
-            "tr" => {
-                self.cells = 0;
-                breaks = 1;
-            }
-            "td" | "th" => {
-                if name == "th" {
-                    look.marks |= BOLD;
-                }
-                if self.cells > 0 && self.line_has_text && self.copying {
-                    self.pending_space = None;
-                    self.write("\t", &look);
-                }
-                self.cells += 1;
-            }
+            "th" => look.marks |= BOLD,
             "div" | "section" | "article" | "header" | "footer" | "nav" | "aside" | "main"
             | "figure" | "figcaption" | "address" | "dl" | "dt" | "dd" | "fieldset" | "form"
             | "details" | "summary" | "hgroup" | "legend" | "table" | "thead" | "tbody"
-            | "tfoot" | "caption" | "option" | "body" => breaks = 1,
+            | "tfoot" | "tr" | "caption" | "option" | "body" => breaks = 1,
             "head" | "template" | "noscript" | "svg" | "math" | "select" | "object" | "audio"
             | "video" | "canvas" | "style" | "script" | "title" | "textarea" | "xmp" | "iframe"
             | "noembed" | "noframes" | "button" => look.hidden = true,
@@ -815,13 +1070,20 @@ impl Reader {
                 breaks = 1;
             }
         }
+        // Word has a last row there, which only holds the widths of the columns.
+        look.hidden |= self.in_conditional && matches!(name, "tr" | "td" | "th");
         // An inline name or address can have its own direction. It must not
         // change the enclosing paragraph, even as the first text in a block.
-        if breaks > 0 || word_list_item || matches!(name.as_str(), "html" | "td" | "th") {
-            look.paragraph =
-                look.paragraph
-                    .pasted(attribute("dir"), attribute("align"), attribute("style"));
-        } else if name == "span"
+        if breaks > 0 || word_list_item || matches!(name, "html" | "td" | "th") {
+            // A table has it for where the table goes, and not its text.
+            let align = attribute("align").filter(|_| name != "table");
+            look.paragraph = look
+                .paragraph
+                .pasted(attribute("dir"), align, attribute("style"));
+            if look.in_columns {
+                look.paragraph = look.paragraph.in_cell(true, look.from_right);
+            }
+        } else if matches!(name, "span" | "bdi")
             && let Some(direction) = attribute("dir").and_then(ParagraphDirection::from_attribute)
         {
             look.inline_direction = Some(direction);
@@ -831,6 +1093,26 @@ impl Reader {
             breaks = 1;
         }
 
+        match name {
+            "table" => self.begin_table(&look),
+            "tr" if !look.hidden => self.begin_row(&look),
+            "td" | "th" if !look.hidden => {
+                let span = |wanted| attribute(wanted).and_then(|count| count.trim().parse().ok());
+                let columns = span("colspan").unwrap_or(1).clamp(1, MOST_COLUMNS);
+                // None at all are the rest of the group of rows.
+                let rows = match span("rowspan").unwrap_or(1) {
+                    0 => usize::MAX,
+                    rows => rows,
+                };
+                self.begin_cell(columns, rows, &mut look);
+            }
+            _ => {}
+        }
+        // What starts with a marker needs a line of its own.
+        let item = name == "li" || word_list_item;
+        if (list || quote || item) && !look.hidden {
+            self.leave_line();
+        }
         if breaks > 0 {
             self.request_breaks(breaks);
         }
@@ -848,23 +1130,24 @@ impl Reader {
             // In a draft the line between a quote and one in it belongs to the outer one.
             self.quote_has_text &= self.draft && self.quotes > 1;
         }
-        if name == "li" || word_list_item {
+        if item {
             // An item of a nested list is indented a step for each list around it.
             let indent = crate::rich_compose::INDENT
                 .to_string()
                 .repeat(self.lists.len().saturating_sub(1).min(8));
             self.marker = Some(match self.lists.last_mut() {
                 Some(list) if list.ordered => {
-                    let number = list.next;
-                    list.next += 1;
+                    // An item can have a number of its own, which the next ones go on from.
+                    let own = attribute("value").and_then(|value| value.trim().parse().ok());
+                    let number = own.unwrap_or(list.next);
+                    list.next = number.saturating_add(1);
                     format!("{indent}{number}. ")
                 }
                 _ => format!("{indent}• "),
             });
         }
-        let item = name == "li" || word_list_item;
         self.open.push(Element {
-            name,
+            name: name.to_owned(),
             look,
             item,
             breaks,
@@ -875,10 +1158,31 @@ impl Reader {
 
     fn end(&mut self, name: &str) {
         // Close what's still open inside it too, as browsers do for markup copied in part.
-        let Some(index) = self.open.iter().rposition(|element| element.name == name) else {
-            return;
-        };
-        for element in self.open.drain(index..).rev().collect::<Vec<_>>() {
+        if let Some(index) = self.open.iter().rposition(|element| element.name == name) {
+            self.close(index);
+        }
+    }
+
+    /// Closes the outermost of the elements `names` that is open in the table being read. What a
+    /// template holds ends nothing outside of it.
+    fn close_in_table(&mut self, names: &[&str]) {
+        let table = self.open.iter().rposition(|element| {
+            matches!(element.name.as_str(), "table" | "template" | "noscript")
+        });
+        let inside = table.map_or(0, |index| index + 1);
+        if let Some(index) = self.open[inside..]
+            .iter()
+            .position(|element| names.contains(&element.name.as_str()))
+        {
+            self.close(inside + index);
+        }
+    }
+
+    /// Closes the open elements from `index` on.
+    fn close(&mut self, index: usize) {
+        while self.open.len() > index
+            && let Some(element) = self.open.pop()
+        {
             if element.list {
                 self.lists.pop();
             }
@@ -889,15 +1193,216 @@ impl Reader {
             if element.item {
                 self.marker = None;
             }
+            let mut is_block = element.list || element.item || element.quote;
+            let hidden = self.open.last().is_some_and(|around| around.look.hidden);
+            match element.name.as_str() {
+                "table" => {
+                    is_block |= !self.table().is_inline;
+                    self.open_tables.pop();
+                }
+                // What is hidden is in no row.
+                _ if hidden => {}
+                "td" | "th" => self.end_cell(),
+                "tr" => self.table().in_row = false,
+                "thead" | "tbody" | "tfoot" => {
+                    let table = self.table();
+                    table.in_row = false;
+                    table.taken.clear();
+                }
+                _ => {}
+            }
             if element.breaks > 0 {
                 self.request_breaks(element.breaks);
+            }
+            self.ends_block |= is_block && !element.look.hidden;
+        }
+    }
+
+    /// The place of the table being read among all of them.
+    fn table_index(&self) -> usize {
+        self.open_tables.last().copied().unwrap_or(0)
+    }
+
+    fn table(&mut self) -> &mut Table {
+        let index = self.table_index();
+        &mut self.tables[index]
+    }
+
+    /// What an earlier reading found out about a row.
+    fn known_row(&self, table: usize, row: usize) -> Option<&Row> {
+        self.known.get(table)?.rows.get(row)
+    }
+
+    /// Whether a row reads from the right. In a table that only its letters make read so, one
+    /// with columns that begins with letters of the other direction doesn't.
+    fn reads_from_right(&self, table: usize, row: &Row, in_columns: bool) -> bool {
+        let table = &self.known[table];
+        table.from_right
+            && (!in_columns
+                || table.direction == ParagraphDirection::Rtl
+                || row.direction != Some(ParagraphDirection::Ltr))
+    }
+
+    fn begin_table(&mut self, look: &Look) {
+        let index = self.tables.len();
+        let table = Table {
+            is_nested: self.table().in_cell,
+            is_inline: self.known.get(index).is_some_and(|table| table.is_inline),
+            direction: look.paragraph.direction,
+            ..Table::default()
+        };
+        self.tables.push(table);
+        self.open_tables.push(index);
+    }
+
+    /// Begins a row, which is a line of its own unless its table goes on in one.
+    fn begin_row(&mut self, look: &Look) {
+        let start = self.written;
+        let index = self.table_index();
+        let table = &mut self.tables[index];
+        table.in_row = true;
+        for rows in &mut table.taken {
+            *rows = rows.saturating_sub(1);
+        }
+        let number = table.rows.len();
+        table.rows.push(Row {
+            start,
+            ..Row::default()
+        });
+        if !table.is_inline {
+            self.leave_line();
+            self.request_breaks(1);
+            if self
+                .known_row(index, number)
+                .is_some_and(|row| row.is_blank)
+            {
+                self.break_line(look);
             }
         }
     }
 
-    fn request_breaks(&mut self, breaks: usize) {
-        self.pending_breaks = self.pending_breaks.max(breaks);
+    /// Begins a cell. One with text goes on in the line of those before it in its row, whether
+    /// they hold text or paragraphs. One without shows nothing.
+    fn begin_cell(&mut self, columns: usize, rows: usize, look: &mut Look) {
+        if !self.table().in_row {
+            self.begin_row(look);
+        }
+        let index = self.table_index();
+        let table = &mut self.tables[index];
+        table.in_cell = true;
+        let number = table.rows.len() - 1;
+        let row = &mut table.rows[number];
+        let mut start = row.cells.last().map_or(0, |cell| cell.columns.end);
+        while table.taken.get(start).is_some_and(|rows| *rows > 0) {
+            start += 1;
+        }
+        let end = start + columns;
+        if end <= MOST_COLUMNS {
+            table.taken.resize(table.taken.len().max(end), 0);
+            table.taken[start..end].fill(rows);
+        }
+        row.cells.push(Cell {
+            columns: start..end,
+            texts: self.texts..self.texts,
+            tabs: 0,
+        });
+        let place = row.cells.len() - 1;
+        let goes_on = self.written > row.start;
+        if let Some(row) = self.known_row(index, number)
+            && let Some(cell) = row.cells.get(place)
+        {
+            if !cell.has_text() {
+                look.hidden = true;
+                return;
+            }
+            look.in_columns |= row.has_columns;
+            // One in the line of a cell around it goes along with that.
+            if !self.known[index].is_inline {
+                look.from_right = self.reads_from_right(index, row, look.in_columns);
+            }
+            self.tabs
+                .extend(std::iter::repeat_n(self.look(), cell.tabs));
+        }
+        look.paragraph = look.paragraph.in_cell(look.in_columns, look.from_right);
         self.pending_space = None;
+        if goes_on {
+            if !self.ends_block {
+                self.pending_breaks = 0;
+            }
+            self.cell_start = Some(self.written);
+        }
+    }
+
+    fn end_cell(&mut self) {
+        let texts = self.texts;
+        let table = self.table();
+        if std::mem::take(&mut table.in_cell)
+            && let Some(cell) = table.rows.last_mut().and_then(|row| row.cells.last_mut())
+        {
+            cell.texts.end = texts;
+        }
+    }
+
+    /// Notes for the rows being read that they hold text, whose letters have a `direction`, or
+    /// else a space or a line break.
+    fn note(&mut self, is_text: bool, direction: Option<ParagraphDirection>) {
+        self.texts += usize::from(is_text);
+        for index in self.open_tables.iter().rev() {
+            let table = &mut self.tables[*index];
+            if table.in_cell
+                && let Some(row) = table.rows.last_mut()
+            {
+                let noted = std::mem::replace(&mut row.has_line, true)
+                    && (row.direction.is_some() || direction.is_none());
+                row.direction = row.direction.or(direction);
+                // So it is for those around it.
+                if noted {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Whether a space or a line break here ends a cell, with more text to come in its row. It
+    /// shows nothing there, and would tear the row apart.
+    fn ends_cell(&self) -> bool {
+        for index in self.open_tables.iter().rev() {
+            let table = &self.tables[*index];
+            let Some(row) = table.rows.last().filter(|_| table.in_cell) else {
+                continue;
+            };
+            let known = self.known_row(*index, table.rows.len() - 1);
+            let cells = known.map_or(&[][..], |known| &known.cells);
+            match (cells.get(row.cells.len() - 1), cells.last()) {
+                (Some(cell), Some(last)) if cell.texts.end <= self.texts => {
+                    if last.texts.end > self.texts {
+                        return true;
+                    }
+                }
+                // There is more to come in it, and so in those around it.
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// Has what comes next begin a line, rather than go on after the cells before it.
+    fn leave_line(&mut self) {
+        self.cell_start = None;
+        self.tabs.clear();
+    }
+
+    /// Whether the cell being read has no text yet. Its first paragraph begins where it does,
+    /// and so does its text.
+    fn at_cell_start(&self) -> bool {
+        self.cell_start == Some(self.written)
+    }
+
+    fn request_breaks(&mut self, breaks: usize) {
+        self.pending_space = None;
+        if !self.at_cell_start() {
+            self.pending_breaks = self.pending_breaks.max(breaks);
+        }
     }
 
     /// Writes text as HTML shows it: runs of white space as one space, none at the start or end
@@ -928,7 +1433,10 @@ impl Reader {
                 }
                 if forced_break {
                     self.line_break(look);
-                } else if self.line_has_text && self.pending_space.is_none() {
+                } else if self.line_has_text
+                    && self.pending_space.is_none()
+                    && !self.at_cell_start()
+                {
                     self.pending_space = Some(look.clone());
                 }
             } else {
@@ -950,19 +1458,27 @@ impl Reader {
         self.write_piece(text, Piece::Text(look.clone()), look);
     }
 
-    /// Writes a piece in `look`, after the line breaks, marker and space that come before it.
+    /// Writes a piece in `look`, after the line breaks, marker, tabs and space that come before
+    /// it.
     fn write_piece(&mut self, text: &str, piece: Piece, look: &Look) {
+        let is_text = !text.trim().is_empty();
+        if !is_text && self.ends_cell() {
+            return;
+        }
+        // What has a direction of its own doesn't change the one of the text around it.
+        let direction = match look.inline_direction {
+            None => look.paragraph.direction_of(text),
+            Some(_) => None,
+        };
+        self.note(is_text, direction);
         if self.pending_breaks > 0 {
             if !self.text.is_empty() {
                 if self.line_has_text {
                     self.end_line(look.paragraph);
                 }
-                // Paragraphs have a blank line between them, which a quote's keep in the quote.
+                // Paragraphs have a blank line between them.
                 if self.pending_breaks > 1 {
-                    if self.quotes > 0 && self.quote_has_text {
-                        self.quote_marker(look, self.quotes.min(self.quotes_around_last));
-                    }
-                    self.end_line(look.paragraph);
+                    self.end_blank_line(look);
                 }
             }
             self.pending_breaks = 0;
@@ -977,12 +1493,18 @@ impl Reader {
             }
             self.pending_space = None;
         }
+        for tab in std::mem::take(&mut self.tabs) {
+            let paragraph = look.paragraph.in_cell(true, false);
+            self.push("\t", Piece::Text(Look { paragraph, ..tab }));
+        }
         if let Some(space) = self.pending_space.take() {
             self.push(" ", Piece::Text(space));
         }
         self.push(text, piece);
         self.line_has_text = true;
         self.after_layout = false;
+        self.written += 1;
+        self.ends_block = false;
         if self.quotes > 0 {
             self.quote_has_text = true;
             self.quotes_around_last = self.quotes;
@@ -1024,6 +1546,14 @@ impl Reader {
     }
 
     fn line_break(&mut self, look: &Look) {
+        if !self.ends_cell() {
+            self.note(false, None);
+            self.break_line(look);
+        }
+    }
+
+    fn break_line(&mut self, look: &Look) {
+        self.leave_line();
         if self.pending_breaks > 0 && self.line_has_text {
             self.end_line(look.paragraph);
         }
@@ -1031,8 +1561,20 @@ impl Reader {
         if self.text.is_empty() {
             return;
         }
-        self.end_line(look.paragraph);
+        if self.line_has_text || self.marker.is_some() {
+            self.end_line(look.paragraph);
+        } else {
+            self.end_blank_line(look);
+        }
         self.after_layout = false;
+    }
+
+    /// Ends a line without text, which is part of the quote it is in.
+    fn end_blank_line(&mut self, look: &Look) {
+        if self.quotes > 0 && self.quote_has_text {
+            self.quote_marker(look, self.quotes.min(self.quotes_around_last));
+        }
+        self.end_line(look.paragraph);
     }
 
     fn end_line(&mut self, paragraph: HtmlParagraph) {
@@ -1064,8 +1606,17 @@ impl Reader {
     }
 
     fn finish(mut self, base: &CharacterStyle) -> Option<(String, Vec<ComposeStyleRun>)> {
-        // A copy ends without the line break after its last line.
-        let kept = self.text.trim_end().len();
+        // A copy ends without the line break after its last line, and without blank lines, which
+        // only have their markers in a quote.
+        let last = self.pieces.iter().rev().find_map(|(range, piece)| {
+            let text = self.text[range.clone()].trim_end();
+            let is_blank = match piece {
+                Piece::Marker(_) => text.starts_with(QUOTE_MARKER.trim_end()),
+                _ => text.is_empty(),
+            };
+            (!is_blank).then_some(range.start + text.len())
+        });
+        let kept = last.unwrap_or(0);
         self.text.truncate(kept);
         self.pieces.retain_mut(|(range, _)| {
             range.end = range.end.min(kept);
@@ -1308,12 +1859,12 @@ fn apply_css(style: &str, look: &mut Look, parent_px: f32, list_item: &mut bool)
                 );
             }
             "margin" => {
-                let zero = value.split_whitespace().all(is_zero_length);
+                let zero = value.split_whitespace().all(is_no_margin);
                 margin_top = Some(zero);
                 margin_bottom = Some(zero);
             }
-            "margin-top" => margin_top = Some(is_zero_length(&value)),
-            "margin-bottom" => margin_bottom = Some(is_zero_length(&value)),
+            "margin-top" => margin_top = Some(is_no_margin(&value)),
+            "margin-bottom" => margin_bottom = Some(is_no_margin(&value)),
             _ => {}
         }
     }
@@ -1330,10 +1881,20 @@ fn set_mark(look: &mut Look, mark: u8, on: bool) {
 }
 
 fn is_zero_length(value: &str) -> bool {
+    length_number(value) == Some(0.0)
+}
+
+/// Whether a margin is too small to see, such as the .0001pt Word writes for none.
+fn is_no_margin(value: &str) -> bool {
+    length_number(value).is_some_and(|number| number.abs() < 0.01)
+}
+
+/// The number of a CSS length, whatever its unit.
+fn length_number(value: &str) -> Option<f32> {
     value
         .trim_end_matches(|character: char| character.is_ascii_alphabetic() || character == '%')
-        .parse::<f32>()
-        .is_ok_and(|number| number == 0.0)
+        .parse()
+        .ok()
 }
 
 /// A CSS color, a translucent one as it shows on a white page: `Some(None)` for a transparent
@@ -1722,6 +2283,70 @@ mod tests {
         assert_eq!(paste(&html).0, "Hi Jamie,\n\nThe venue is booked.\nThanks,");
     }
 
+    /// A picture in a paragraph of its own changes nothing about the lines around it (#1844).
+    #[test]
+    fn paragraphs_beside_a_picture_keep_their_space() {
+        for (html, expected) in [
+            ("<p>Hi Ben,</p><p>{}</p><p>Bye</p>", "Hi Ben,\n\n{}\n\nBye"),
+            (
+                "<div>Hi Ben,</div><div>{}</div><div><br></div><div>Bye</div>",
+                "Hi Ben,\n{}\n\nBye",
+            ),
+            ("Hi Ben,<br><br>{}<br>Bye", "Hi Ben,\n\n{}\nBye"),
+            (
+                "<p>Hi Ben,</p><p>&nbsp;</p><p>{}</p><p>Bye</p>",
+                "Hi Ben,\n\n{}\nBye",
+            ),
+            (
+                "<h2>Plan</h2><p>{}</p><ul><li>One</li></ul><p>Bye</p>",
+                "Plan\n\n{}\n\n• One\n\nBye",
+            ),
+            (
+                "<ul><li><p>One</p></li><li><p>{}</p></li></ul><p>Bye</p>",
+                "• One\n• {}\n\nBye",
+            ),
+            (
+                "<style>p { margin: 0 }</style><p>Hi Ben,</p><p>{}</p><p>Bye</p>",
+                "Hi Ben,\n{}\nBye",
+            ),
+            (
+                "<style>p { margin: 0 0 1em }</style><p>Hi Ben,</p><p>{}</p><p>Bye</p>",
+                "Hi Ben,\n\n{}\n\nBye",
+            ),
+            (
+                "<style>P { MARGIN: 0 }</style><p>Hi Ben,</p><p>{}</p><p>Bye</p>",
+                "Hi Ben,\n{}\nBye",
+            ),
+            (
+                "<style>@media print { p { margin: 0 } }</style><p>Hi Ben,</p><p>{}</p><p>Bye</p>",
+                "Hi Ben,\n\n{}\n\nBye",
+            ),
+            (
+                "<style>p { margin: 0 }</style>\
+                 <p>Hi Ben,</p><p style='margin:1em 0'>{}</p><p>Bye</p>",
+                "Hi Ben,\n\n{}\n\nBye",
+            ),
+            // A list ends the paragraph it is in, and what closes that one makes another.
+            (
+                "<style>p { margin: 0 }</style>\
+                 <p>Items:<ul><li>One</li></ul></p><p>{}</p><p style='margin:1em 0'>Bye</p>",
+                "Items:\n• One\n{}\n\nBye",
+            ),
+            // The margins of each paragraph are its own.
+            (
+                "<style><!-- p.MsoNormal, div.MsoNormal {margin:0cm; margin-bottom:.0001pt;} --></style>\
+                 <p class=MsoNormal>Hi Ben,</p><p class=MsoNormal style='color:red'>{}</p><p>Bye</p>",
+                "Hi Ben,\n{}\n\nBye",
+            ),
+        ] {
+            let (text, _) = paste(&html.replace("{}", "Photo"));
+            assert_eq!(text, expected.replace("{}", "Photo"), "{html}");
+            let picture = format!("<img src=\"{}\">", picture_address());
+            let (text, _) = paste(&html.replace("{}", &picture));
+            assert_eq!(text, expected.replace("{}", "\u{fffc}"), "{html}");
+        }
+    }
+
     #[test]
     fn sizes_go_by_the_usual_text_and_the_message_default() {
         let html = concat!(
@@ -1771,11 +2396,11 @@ mod tests {
             "<blockquote><p>First said</p><p>Then said</p></blockquote>",
             "<pre>line one\n  indented</pre>",
             "<p style=\"text-align:center\">Centered</p>",
-            "<ol start=\"3\"><li>third</li><li>fourth</li></ol>",
+            "<ol start=\"3\"><li>third</li><li value=\"9\">ninth</li><li>tenth</li></ol>",
         ));
         assert_eq!(
             pasted.0,
-            "Item\tCost\nHotel\t120\n\n│ First said\n│ \n│ Then said\n\nline one\n  indented\n\nCentered\n\n3. third\n4. fourth"
+            "Item\tCost\nHotel\t120\n\n│ First said\n│ \n│ Then said\n\nline one\n  indented\n\nCentered\n\n3. third\n9. ninth\n10. tenth"
         );
         assert_eq!(style(&pasted, "Item").marks, BOLD);
         assert_eq!(style(&pasted, "  indented").marks, CODE);
@@ -1783,6 +2408,380 @@ mod tests {
             style(&pasted, "Centered").paragraph.align,
             Alignment::Center
         );
+    }
+
+    #[test]
+    fn cells_with_paragraphs_stay_in_their_row() {
+        let pasted = paste(concat!(
+            "<table><tr><td><p>Hotel</p></td><td><div>120</div><div>each</div></td><td>*</td></tr>",
+            "<tr><td><div>Bus</div></td><td></td></tr><tr><td>Taxi<td><p>8</p><tr><td>End</table>",
+            "<table><tr><td>A</td><td><table><tr><td>B</td><td>C</td></tr></table></td></tr></table>",
+        ));
+        assert_eq!(
+            pasted.0,
+            "Hotel\t120\neach\t*\nBus\nTaxi\t8\n\nEnd\nA\tB\tC"
+        );
+        // Word and Outlook end a cell with an empty paragraph, too, which only shows at the end
+        // of a row.
+        for empty in ["<p>&nbsp;</p>", "<p><br></p>", "<o:p>&nbsp;</o:p>", "<br>"] {
+            let table = format!(
+                "<table><tr><td><p>Hotel</p>{empty}</td><td><p>120</p></td><td></td></tr></table>"
+            );
+            assert_eq!(paste(&table).0, "Hotel\t120", "{empty}");
+        }
+    }
+
+    #[track_caller]
+    fn pastes_as<const N: usize>(cases: [(&str, &str); N]) {
+        for (html, text) in cases {
+            assert_eq!(paste(html).0, text, "{html}");
+        }
+    }
+
+    #[test]
+    fn cells_stay_in_their_columns() {
+        pastes_as([
+            // The corner of a table with headings on two sides is empty, whatever is above it.
+            (
+                "<table><tr><td></td><th>Jan</th><th>Feb</th></tr><tr><td>Rent</td><td>1</td><td>2</td></tr></table>",
+                "\tJan\tFeb\nRent\t1\t2",
+            ),
+            (
+                "<div>Hi</div><div><br></div><table><tr><td></td><td>Jan</td></tr><tr><td>Rent</td><td>1</td></tr></table>",
+                "Hi\n\n\tJan\nRent\t1",
+            ),
+            // LibreOffice writes a line break in each empty cell, Word a no-break space.
+            (
+                "<table>\n<tr>\n<td><br></td>\n<td>\n Jan<br>\n</td>\n</tr>\n<tr><td>Rent</td><td>1</td></tr></table>",
+                "\tJan\nRent\t1",
+            ),
+            (
+                "<table><tr><td><p>&nbsp;</p></td><td>Jan</td></tr><tr><td>Rent</td><td>1</td></tr></table>",
+                "\tJan\nRent\t1",
+            ),
+            (
+                "<table><tr><td>A</td><td><ul><li></li></ul></td><td>B</td></tr><tr><td>C</td><td>D</td></tr></table>",
+                "A\t\tB\nC\tD",
+            ),
+            // Cells that go over several rows or columns.
+            (
+                "<table><tr><td rowspan=2>North</td><td>Jan</td></tr><tr><td>Feb</td></tr><tr><td>South</td></tr></table>",
+                "North\tJan\n\tFeb\nSouth",
+            ),
+            (
+                "<table><tr><td>A</td><td>B</td><td>C</td></tr><tr><td colspan=2>Subtotal</td><td>5</td></tr></table>",
+                "A\tB\tC\nSubtotal\t\t5",
+            ),
+            // A layout in twelfths has two columns, as no cell begins in the others.
+            (
+                "<table><tr><td colspan=6>A</td><td colspan=6>B</td></tr></table>",
+                "A\tB",
+            ),
+            // A hidden cell takes no column.
+            (
+                "<table><tr><td>A</td></tr><tr><td style='display:none'>x</td><td>B</td><td>C</td></tr></table>",
+                "A\nB\tC",
+            ),
+            // A picture that isn't in the message on a line of its own.
+            (
+                "<table><tr><td>Tent<br><img src='https://example.com/a.png'></td><td>120</td></tr></table>",
+                "Tent\t120",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn first_columns_without_text_take_no_tab() {
+        pastes_as([
+            // A signature with its logo on the left, once in a cell for each line of it.
+            (
+                "<p>Hi</p><table><tr><td><img src='https://example.com/a.png'></td><td>Ada</td></tr><tr><td></td><td>Engineer</td></tr></table>",
+                "Hi\n\nAda\nEngineer",
+            ),
+            (
+                "<table><tr><td rowspan=2><img src='https://example.com/a.png'></td><td>Ada</td></tr><tr><td>Engineer</td></tr></table>",
+                "Ada\nEngineer",
+            ),
+            // A line over all columns is in none of them.
+            (
+                "<table><tr><td colspan=2>Best regards,</td></tr><tr><td><img src='https://example.com/a.png'></td><td>Ada</td></tr></table>",
+                "Best regards,\nAda",
+            ),
+            // Margins made of cells, as in newsletters.
+            (
+                "<table><tr><td width=20></td><td>A</td><td width=20></td></tr><tr><td></td><td>B</td><td></td></tr></table>",
+                "A\nB",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_row_without_text_is_a_blank_line() {
+        pastes_as([
+            (
+                "<table><tr><td>A</td><td>B</td></tr><tr><td></td><td></td></tr><tr><td>C</td></tr></table>",
+                "A\tB\n\nC",
+            ),
+            (
+                "<table><tr><td></td><td>A</td></tr><tr><td><br></td><td></td></tr><tr><td></td><td>B</td></tr></table>",
+                "A\n\nB",
+            ),
+            (
+                "<table><tr><td>A</td></tr><tr><td>&nbsp;</td></tr><tr><td>B</td></tr></table>",
+                "A\n\nB",
+            ),
+            // So is an empty line below the text of a row.
+            (
+                "<table><tr><td>News<br><br></td><td></td></tr><tr><td>More</td><td></td></tr></table>",
+                "News\n\nMore",
+            ),
+            (
+                "<table><tr><td width=20></td><td><div>News</div><div><br></div></td><td width=20></td></tr></table>More",
+                "News\n\nMore",
+            ),
+            // One that only keeps two others apart shows no line.
+            (
+                "<table><tr><td>A</td></tr><tr><td height=20></td></tr><tr><td>B</td></tr></table>",
+                "A\nB",
+            ),
+            // Nor does the last one of Word, with the widths of the columns. Other elements that
+            // open there hold text after it.
+            (
+                "<table><tr><td>A</td><td>B</td></tr><![if !supportMisalignedColumns]><tr height=0><td width=20></td><td width=20></td></tr><![endif]></table>C",
+                "A\tB\nC",
+            ),
+            (
+                "<table><tr><td>A</td></tr></table><![if !supportAnnotations]><div class=msocomtxt><![endif]>Remark<![if !supportAnnotations]></div><![endif]>",
+                "A\nRemark",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_row_of_a_table_in_a_cell_goes_on_in_its_line() {
+        let one = |text: &str| format!("<table><tr><td>{text}</td></tr></table>");
+        let receipt = format!(
+            "<p>Hi</p><table><tr><td>{}</td><td>{}</td></tr><tr><td></td><td>{}</td></tr></table>",
+            one("Total"),
+            one("12.50"),
+            one("Paid")
+        );
+        assert_eq!(paste(&receipt).0, "Hi\n\nTotal\t12.50\n\tPaid");
+        // One with several rows has lines of its own.
+        pastes_as([
+            (
+                "<table><tr><td>A</td><td><table><tr><td>B</td></tr><tr><td>C</td></tr></table></td><td>D</td></tr></table>",
+                "A\nB\nC\n\tD",
+            ),
+            (
+                "<table><tr><td></td><td><table><tr><td>B</td></tr><tr><td>C</td></tr></table></td><td></td></tr></table>",
+                "B\nC",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn cells_and_rows_can_leave_out_their_tags() {
+        pastes_as([
+            (
+                "<table><thead><tr><td><th>Jan<tbody><tr><td>Rent<td>1<tr><td><td>2</table>",
+                "\tJan\nRent\t1\n\t2",
+            ),
+            // Cells that a style sheet lays out, without a row.
+            (
+                "<table><td>A</td><td>B</td></table><table><td>C</td><td>D</td></table>",
+                "A\tB\nC\tD",
+            ),
+            // Those of a template don't show, and end nothing around it.
+            (
+                "<table><tr><td>A<template><tr><td>x</td></tr></template></td><td>B</td></tr></table>",
+                "A\tB",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_row_reads_in_the_direction_of_its_text() {
+        let pasted = paste(concat!(
+            "<div dir='ltr'><table><tr><td></td><td><p dir='rtl'>ינואר</p></td></tr>",
+            "<tr><td><p dir='rtl'>שכר</p></td><td><p dir='rtl'>10</p></td></tr></table></div>",
+        ));
+        assert_eq!(pasted.0, "\tינואר\n\nשכר\t10");
+        // Numbers don't turn around a table that reads from the right.
+        let numbers = paste(concat!(
+            "<table dir=rtl><tr><td></td><td dir=ltr align=right>10</td></tr>",
+            "<tr><td>שכר</td><td dir=ltr align=right>10</td></tr></table>",
+        ));
+        assert_eq!(numbers.0, "\t10\nשכר\t10");
+        for run in pasted.1.iter().chain(&numbers.1) {
+            let paragraph = ParagraphStyle {
+                direction: ParagraphDirection::Rtl,
+                align: Alignment::Auto,
+            };
+            assert_eq!(run.style.paragraph, paragraph);
+        }
+    }
+
+    #[test]
+    fn a_table_that_reads_from_the_right_does_so_in_each_row() {
+        let read = |html: &str| {
+            let (text, runs) = paste(html);
+            let mut lines = Vec::new();
+            let mut start = 0;
+            for line in text.split('\n') {
+                let run = runs.iter().find(|run| run.range.contains(&start));
+                let paragraph = run.unwrap().style.paragraph;
+                lines.push((line.to_owned(), paragraph.direction, paragraph.align));
+                start += line.len() + 1;
+            }
+            lines
+        };
+        let rows = concat!(
+            "<tr><td>מוצר</td><td>מחיר</td></tr>",
+            "<tr><td dir=ltr>+972 3 123</td><td dir=ltr>10</td></tr>",
+            "<tr><td></td><td dir=ltr align=right>20</td></tr>",
+            "<tr><td dir=ltr>Pen</td><td></td></tr>",
+        );
+        let texts = ["מוצר\tמחיר", "+972 3 123\t10", "\t20", "Pen"];
+        let right = (ParagraphDirection::Rtl, Alignment::Auto);
+        let table = format!("<table dir=rtl>{rows}</table>");
+        for (html, marker) in [
+            (table.clone(), ""),
+            (format!("<div dir=rtl><table>{rows}</table></div>"), ""),
+            (format!("<blockquote>{table}</blockquote>"), "│ "),
+            // In a table of the other direction, and the other way round.
+            (
+                format!("<table><tr><td>A</td><td>B</td></tr><tr><td>{table}</td></tr></table>"),
+                "",
+            ),
+        ] {
+            let mut lines = read(&html);
+            if lines.len() > texts.len() {
+                let first = (ParagraphDirection::Auto, Alignment::Auto);
+                assert_eq!(lines.remove(0), ("A\tB".to_owned(), first.0, first.1));
+            }
+            let expected = texts.map(|text| (format!("{marker}{text}"), right.0, right.1));
+            assert_eq!(lines, expected, "{html}");
+        }
+        // What reads from the left in it still does.
+        let pasted = paste(&table);
+        assert_eq!(
+            style(&pasted, "+972 3 123").inline_direction,
+            Some(ParagraphDirection::Ltr)
+        );
+        assert_eq!(style(&pasted, "מוצר").inline_direction, None);
+        let nested = format!(
+            "<table dir=rtl><tr><td>א</td><td>ב</td></tr><tr><td>{}</td></tr></table>",
+            "<table dir=ltr><tr><td>Pen</td><td>10</td></tr><tr><td>Ink</td><td>20</td></tr></table>"
+        );
+        let left = (ParagraphDirection::Ltr, Alignment::Auto);
+        assert_eq!(
+            read(&nested),
+            [("א\tב", right), ("Pen\t10", left), ("Ink\t20", left)]
+                .map(|(text, (direction, align))| (text.to_owned(), direction, align))
+        );
+        // Without a direction it has that of its first letters. Its numbers go along, and what is
+        // in one column stays on the right.
+        let auto = (ParagraphDirection::Auto, Alignment::Auto);
+        let html = "<table><tr><td>1</td><td>דנה</td></tr><tr><td>2</td><td>3</td></tr><tr><td>Ada</td><td>4</td></tr></table>";
+        assert_eq!(
+            read(html),
+            [("1\tדנה", right), ("2\t3", right), ("Ada\t4", auto)]
+                .map(|(text, (direction, align))| (text.to_owned(), direction, align))
+        );
+        let html = "<table><tr><td align=right>רחוב הרצל 1</td></tr><tr><td align=right>03-1234567</td></tr><tr><td align=right>www.example.co.il</td></tr></table>";
+        let end = (ParagraphDirection::Auto, Alignment::Right);
+        assert_eq!(
+            read(html),
+            [
+                ("רחוב הרצל 1", auto),
+                ("03-1234567", end),
+                ("www.example.co.il", end)
+            ]
+            .map(|(text, (direction, align))| (text.to_owned(), direction, align))
+        );
+    }
+
+    #[test]
+    fn cells_only_center_what_they_hold() {
+        let aligned = |html: &str| {
+            let (text, runs) = paste(html);
+            let mut lines = Vec::new();
+            let mut start = 0;
+            for line in text.split('\n') {
+                let run = runs.iter().find(|run| run.range.contains(&start));
+                lines.push((line.to_owned(), run.unwrap().style.paragraph.align));
+                start += line.len() + 1;
+            }
+            lines
+        };
+        let line = |text: &str, align| (text.to_owned(), align);
+        let (auto, center, right) = (Alignment::Auto, Alignment::Center, Alignment::Right);
+        for (html, lines) in [
+            // Spreadsheets have numbers on the right side of their columns.
+            (
+                "<table><tr><td></td><td align=right>2023</td></tr><tr><td>Rent</td><td align=right>700</td></tr></table>",
+                vec![line("\t2023", auto), line("Rent\t700", auto)],
+            ),
+            (
+                "<table><tr><td style='text-align:right'>1</td></tr><tr><td align=right>20</td></tr></table>",
+                vec![line("1", auto), line("20", auto)],
+            ),
+            // Columns line up from the start, below a heading that is centered.
+            (
+                "<table><tr><td colspan=2 align=center>Hours</td></tr><tr align=center><td>Ada</td><td>7</td></tr><tr><td><p align=center style='margin:0'>Bob</p></td><td><p align=center style='margin:0'>12<br>13</p></td></tr></table>",
+                vec![
+                    line("Hours", center),
+                    line("Ada\t7", auto),
+                    line("Bob\t12", auto),
+                    line("13", auto),
+                ],
+            ),
+            // A newsletter has its text in one column, in a table in the middle of the window.
+            (
+                "<table align=center><tr><td width=20></td><td align=center>News</td><td width=20></td></tr><tr><td></td><td>Hello<p align=right style='margin:0'>Ada</p></td></tr></table>",
+                vec![
+                    line("News", center),
+                    line("Hello", auto),
+                    line("Ada", right),
+                ],
+            ),
+        ] {
+            assert_eq!(aligned(html), lines, "{html}");
+        }
+    }
+
+    #[test]
+    fn lists_and_quotes_in_a_cell_keep_their_markers() {
+        let pasted = paste(concat!(
+            "<table><tr><td>Steps</td><td><ol><li>Do</li><li>Go</li></ol></td><td>Done</td></tr>",
+            "<tr><td>Said</td><td><blockquote>Yes</blockquote></td></tr></table>",
+        ));
+        assert_eq!(pasted.0, "Steps\n1. Do\n2. Go\n\tDone\nSaid\n│ Yes");
+    }
+
+    #[test]
+    fn blank_lines_in_a_quote_are_part_of_it() {
+        for (html, text) in [
+            (
+                "<blockquote><div>a</div><div><br></div><div>b</div></blockquote><br>c",
+                "│ a\n│ \n│ b\n\nc",
+            ),
+            (
+                "<blockquote>a<br><br>b<br><br></blockquote>",
+                "│ a\n│ \n│ b",
+            ),
+            ("<blockquote><p>a</p><p>&nbsp;</p></blockquote>", "│ a"),
+        ] {
+            assert_eq!(paste(html).0, text);
+        }
+    }
+
+    #[test]
+    fn isolated_words_keep_their_direction() {
+        let pasted = paste("<p dir=\"rtl\">موعد <bdi dir=\"ltr\">12:30</bdi></p>");
+        let direction = style(&pasted, "12:30").inline_direction;
+        assert_eq!(direction, Some(ParagraphDirection::Ltr));
     }
 
     #[test]
@@ -1877,16 +2876,22 @@ mod tests {
         assert_eq!(style(&pasted, "card").highlight, None);
     }
 
-    #[test]
-    fn images_whose_file_the_html_holds_come_along() {
+    /// The address of a picture of 8 by 6 pixels that holds its file.
+    fn picture_address() -> String {
         use base64::Engine;
         let mut png = Vec::new();
         image::DynamicImage::ImageRgba8(image::RgbaImage::new(8, 6))
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
         let data = base64::engine::general_purpose::STANDARD.encode(&png);
+        format!("data:image/png;base64,{data}")
+    }
+
+    #[test]
+    fn images_whose_file_the_html_holds_come_along() {
+        let address = picture_address();
         let pasted = paste(&format!(
-            "<p>See <img src=\"data:image/png;base64,{data}\" alt=\"Chart\" width=\"4\"> \
+            "<p>See <img src=\"{address}\" alt=\"Chart\" width=\"4\"> \
              and <img src=\"https://example.com/remote.png\" alt=\"Remote\">.</p>"
         ));
         assert_eq!(pasted.0, "See \u{fffc} and .");

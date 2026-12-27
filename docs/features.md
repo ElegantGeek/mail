@@ -165,6 +165,11 @@ On an iPhone, swipe in from the left edge of the screen to go back from a
 message, a contact, a file or an event's details, or up a folder in Files. In
 the mail list the swipe brings in the folders, and in Settings its sections.
 
+On a phone, tap the tab you are on to go back to the top of its list. A tap on
+the status bar of an iPhone or iPad does that on other pages too, such as an
+open message, a file or Settings. Where an iPad shows several lists beside each
+other, tap above the one you mean.
+
 Lists start with the newest mail. To read a mailbox from its oldest mail
 instead, choose **Oldest first** from the filter button next to the search
 field. Each mailbox, folder and label keeps the order you chose for it, and
@@ -289,11 +294,19 @@ or in folders it doesn't download. Each account's server brings up to 25 such
 messages, newest first, with any of its matches here that it passed on the
 way, and **Search further** brings the next. The messages come as their
 headers, and a message's text when it's opened. The list then shows them with
-the results here, in date order, until Flectar Mail quits. IMAP, JMAP and
-Gmail accounts can be searched this way, but not POP3 accounts or mail kept
-only on this device. IMAP servers can't look for attachments or file names,
-so with `has:attachment` or `filename:` their results also have mail without
-them.
+the results here, in date order, until Flectar Mail quits. IMAP, JMAP, Gmail
+and Microsoft Graph accounts can be searched this way, Graph's shared
+mailboxes too, but not Exchange Server or POP3 accounts, or mail kept only on
+this device. IMAP servers can't look for attachments or file names, so with
+`has:attachment` or `filename:` their results also have mail without them.
+
+Microsoft Graph finds words, names, addresses and file names by whole words or
+the start of one, so `from:` with letters from the middle of an address finds
+nothing more there. It can't look for words and for unread mail, starred mail or
+a Message-ID at once, so Flectar Mail checks those in what it finds, and a
+search with them can take more than one **Search further**. When `OR` joins one
+of them, or a folder, to a word, as in `invoice OR is:unread`, the results also
+have mail that matches neither.
 
 **Save search…** in the menu beside the search field keeps the search in the
 sidebar, under **Saved searches**, with a name. Its row counts the unread mail
@@ -670,7 +683,8 @@ and forwards go from the address the message reached either way.
 
 New Outlook accounts [sign in with Microsoft Graph](install.md#signing-in-to-gmail-and-outlook).
 Flectar checks each folder for changes. It searches on this device, so
-results depend on the mail history and bodies you've downloaded. Graph
+results depend on the mail history and bodies you've downloaded, and **Search
+on server** at the end of the results [finds the rest](#search). Graph
 downloads each message with all its attachments. With **Messages** selected,
 messages with attachments wait until you open them. Choose **Messages and
 attachments** to download whole messages up to 25 MiB ahead of time. Drafts
@@ -1039,8 +1053,10 @@ together, and right-to-left lists put bullets and numbers on the right.
 
 When a selection crosses from Arabic into English, the highlight can split
 into two areas on the same line. Copy keeps the letters in reading order.
-On the desktop, **Copy formatted selection** also keeps the direction of
-each paragraph and isolated phrase in the HTML it puts on the clipboard.
+On the desktop, **Copy formatted selection** also keeps bold and the other
+marks, links, lists, tables, headings and quotes, and the direction of each
+paragraph and isolated phrase, in the HTML it puts on the clipboard. On an
+iPhone or an Android phone, **Copy** does so.
 
 Plain-text mail written as format=flowed (RFC 3676) shows each paragraph as
 one, wrapping with the window rather than at the sender's line length. Mail
@@ -1227,7 +1243,9 @@ pickers and the message list's **This week** and **Last week** sections. To
 start them on Monday, Sunday or Saturday instead, choose it under **First day
 of week** in Settings → General → System.
 
-In the week view, a line across today shows the current time.
+On a computer, or a tablet held sideways, the calendar shows a day, a week, a
+month or an agenda. **Day** has the hours of one day, and the arrows move by a
+day. In the day and week views, a line across today shows the current time.
 
 The filter button beside **Today**, or below it on a phone held upright, chooses
 which calendars every view shows. The button stays marked while any are hidden.
@@ -1333,7 +1351,8 @@ home, but a link in a message leads only to one on the public internet.
 The Files view browses JMAP and WebDAV storage, searches mail attachments, keeps
 files offline, and previews PDFs, images and text. Under the name of each file
 and folder in your storage it says what that is, such as **PDF document** or
-**PNG image**, and the day it last changed.
+**PNG image**, and the day it last changed. A file that comes without its type,
+here or in a message, previews by the ending of its name.
 
 An Outlook.com or Microsoft 365 account can add its OneDrive. Choose
 **OneDrive** under the account in Files, then **Connect OneDrive**, and allow
@@ -1544,8 +1563,40 @@ highlight** takes a color off. New messages, replies and forwards start in the
 font and size set in Settings → General → Composing. **Remove formatting**
 returns the selection to that style and keeps its links and alignment. From
 the keyboard, Ctrl+Shift+L, Ctrl+Shift+E and Ctrl+Shift+R align paragraphs
-left, center and right, and Ctrl+\\ removes formatting (Command instead of
-Ctrl on a Mac).
+left, center and right, and Ctrl+\\ removes formatting. Ctrl+Shift+7 makes a
+numbered list, Ctrl+Shift+8 a bulleted one and Ctrl+Shift+9 a quote, and the same
+keys take them off again. Ctrl+K links the selected text (Command instead of
+Ctrl on a Mac). The description of an event has these four keys too.
+
+Typing `- ` or `* ` at the start of a line makes a bulleted list, and `1. ` or
+`1) ` a numbered one, also in front of text that is there already. Backspace
+right after that, or one undo, brings back what you typed for `-`, `*` and `1)`.
+Pasted text and plain-text messages stay as they are.
+
+**Format Markdown as you type** in Settings → General → Composing does the same
+for more marks. It starts off. These turn into formatting as soon as you type
+the last character:
+
+| You type | You get |
+| --- | --- |
+| `**bold**`, `*italic*`, `***both***`, `~~struck~~` | The text formatted, without the marks |
+| `` `code` `` | Inline code |
+| `__bold__`, `_italic_` | The same, at the next space or sign |
+| `[text](https://example.com)` | A link, for web and mail addresses |
+| `# `, `## `, `### ` at the start of a line | A heading in one of the three sizes |
+| `> ` at the start of a line | A quote |
+| `---` and Enter | A horizontal line |
+| ` ``` ` and Enter | Inline code for the lines you type next, until ` ``` ` and Enter again |
+
+A mark counts only where you typed it yourself, so pasted text stays as it is.
+On Android, a single mark or a word with one mark behind it counts as typed when
+it comes from the system's own Paste.
+Marks with a space right inside them, as in `** this **`, in names such as
+`snake_case`, in sums such as `2*3*4`, in addresses and in code stay too, and so
+do marks behind a backslash.
+Backspace right after a change, or one undo, brings back what you typed, and it
+isn't changed again. The description of an event takes the marks for bold, italic,
+struck text, links and quotes.
 
 **Find and replace…** in the composer's **⋯** menu, or Ctrl+F while writing
 (Command-F on a Mac), finds text in the message, whatever its case, and
@@ -1587,11 +1638,13 @@ colors and highlights. Its usual font, size and color give way to the message's,
 as do backgrounds that only belonged to the page. Copying and pasting within a
 message keeps its formatting exactly. Ctrl+Shift+V (Command-Shift-V on a Mac),
 or **Paste as plain text** in the editor menu, pastes the text alone, in the
-style of the text around it. On phones, text pastes as plain text.
+style of the text around it. On an iPhone or an Android phone the system's own
+menu at the text copies and pastes the same way, and has an entry to paste the
+text alone. On HarmonyOS, a message copies as plain text.
 
 **Image…** under **Insert** puts pictures in the text at the cursor, and
-pasting a screenshot or a picture copied from another app does the same on the
-desktop. Files dropped on a message go in too, pictures in the text and other
+pasting a screenshot or a picture copied from another app does the same. On a
+desktop, files dropped on a message go in too, pictures in the text and other
 files as attachments. Dropped on the window with no message open, they start a
 new one. The Flatpak gets dropped files through the desktop's file portal,
 which GNOME Files and Dolphin use under Wayland. Files from other apps, or
@@ -1602,6 +1655,12 @@ place, and mail read as plain text names each one. A forward keeps the
 original's images, and a message edited as new keeps its images and
 formatting, also when another app wrote it. Images and attachments can take up
 to 25 MB in all, the size most mail servers accept.
+
+A reply or forward can start before all of the original has loaded. Its text
+goes in once it's here, and a message sent sooner waits a few seconds for it.
+When that takes longer, or the original can't be downloaded, Flectar Mail asks
+before it sends the message without it. A draft saved without it gets it the
+next time you open it.
 
 A selected image gets a bar of its own. **Size** makes it small, medium or large,
 or its own size again, and only changes how wide it shows, so the file goes
@@ -1677,7 +1736,8 @@ With **Reply under the open message** on in Settings → General → Composing,
 **Your reply** under the message takes a short answer without opening the
 composer first, in a window with room for it. It is a reply like any other: it
 quotes the original, gets the signature, and makes the usual checks when you
-press **Send** or Ctrl+Return (Cmd+Return on a Mac). The composer opens when
+press **Send** or Ctrl+Return (Cmd+Return on a Mac), or [**Send and
+archive**](#undo-send). The composer opens when
 something keeps the reply from going out, and for **Schedule send**. Choose
 **Reply all** above the field to answer everyone, or the button beside it to go
 on in the composer with what you wrote. Above the field you see who the reply
@@ -1742,15 +1802,16 @@ message edited as new and a draft take that text too, with the `.eml` file
 carrying its files inside it.
 
 **Email templates** keep a subject and message to start from, which the
-composer's template list inserts at the cursor. **Insert placeholder** in a
-template's editor adds placeholders, such as `{{recipient.first_name}}`,
-`{{sender.name}}` or `{{date}}`, that the template fills in as it's inserted,
-from the first person in To, by the name the message shows or their
-contact's, from the address the message is sent from, and with today's date.
-`{{recipient.first_name | 'there'}}` names what to put when the name isn't
-known. A placeholder the message can't fill, or one of your own such as
-`{{company}}`, stays for you to fill in, and sending a message that still has
-one asks once to send it as it is.
+composer's template list inserts at the cursor. **New template** starts with
+the text of the message you're writing, without its signature. **Insert
+placeholder** in a template's editor adds placeholders, such as
+`{{recipient.first_name}}`, `{{sender.name}}` or `{{date}}`, that the template
+fills in as it's inserted, from the first person in To, by the name the
+message shows or their contact's, from the address the message is sent from,
+and with today's date. `{{recipient.first_name | 'there'}}` names what to put
+when the name isn't known. A placeholder the message can't fill, or one of
+your own such as `{{company}}`, stays for you to fill in, and sending a
+message that still has one asks once to send it as it is.
 
 **Save as template…** in a message's **More** menu opens the template editor
 with the message's subject and what its sender wrote, without the messages it
@@ -1861,11 +1922,28 @@ attachments included. Choose 5, 10, 20 or 30 seconds, or turn the delay off,
 with **Undo send** in Settings → General → Composing. With it off, the composer
 stays open until the message is sent, and keeps it to fix if sending fails.
 
+A reply or a forward can take its conversation out of the way as well. Turn on
+**Send and archive** in Settings → General → Composing, and a button of that
+name stands next to **Send**, under **More options** where there is no room for
+it. It archives the conversation as **Archive** would where you began to
+answer, and Undo brings back both. The conversation stays, or comes back, when
+the message can't be sent. One that is snoozed, or back because nobody replied,
+leaves once the message is out. So does a Gmail conversation with older mail
+that isn't on this device. A conversation also stays when somebody else wrote in
+it after you began, so that you see the new message. A message you schedule
+archives nothing. In Settings → Keyboard shortcuts you can give **Send and archive** a
+key, which works without the button too.
+
 If a message can't be sent, the notice says why, the message stays in Drafts,
-and **Open draft** brings it back to fix and send again. Quitting Flectar Mail
-during the delay sends the waiting messages right away rather than at the next
-start. So does logging out or shutting down, for as long as the system waits,
-and what hasn't left by then goes at the next start.
+and **Open draft** brings it back to fix and send again. A server can also take
+a message and refuse some of its recipients. The notice then names them with the
+server's reason and stays until you close it, and the message in Sent names them
+as well on that device. **Edit as new** in the notice opens the message again
+for them alone.
+
+Quitting Flectar Mail during the delay sends the waiting messages right away
+rather than at the next start. So does logging out or shutting down, for as long
+as the system waits, and what hasn't left by then goes at the next start.
 
 ## Snooze
 
@@ -2520,9 +2598,30 @@ has been imported there, since mail kept only on a phone is easily lost.
 
 Settings → Storage shows how much space mail, attachments, offline files, and
 databases use on the device. From the same page, you can export verified database
-snapshots or transfer connected-account setup and preferences through a backup.
+snapshots or transfer connected accounts, preferences, profiles, signatures,
+manual sender addresses and email templates through a backup. Keep the
+unencrypted JSON file private.
 Passwords and OAuth tokens stay in the system keyring, so a restored device asks
 you to sign in again.
+
+A restored account's signatures and automatic copies are shown before they
+are used. Choose which signatures to add to new messages and replies and
+whether to restore the listed Cc and Bcc recipients for each new account.
+Unchecked signatures are saved for manual use. Unchecked copies are omitted.
+You can review long signatures in full in Settings and choose them there.
+Existing accounts keep their choices. Choose the default sender address
+again after you restore an account.
+
+Backups can hold up to 16 MB, including signature pictures, and up to
+1,000 email templates with names of up to 256 characters.
+Restoring the same backup again adds no duplicate signatures or templates.
+If a local template already uses a shortcut, the imported template is
+available without that shortcut.
+
+To use a restored sender address, open **Settings → Accounts**, choose the
+account and go to **Signatures**. Choose **Edit**, check the name and where
+replies go, then save the address. You can then choose it as the default.
+Addresses your provider manages come from the provider when you sign in.
 
 POP3 accounts download mail to this device and leave it on the server unless
 you choose otherwise: each account can remove mail from the server after 7, 14,
@@ -2537,7 +2636,7 @@ which other mail apps can import.
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../resources/screenshots/desktop-storage-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="../resources/screenshots/desktop-storage-light.png">
-  <img src="../resources/screenshots/desktop-storage-light.png" alt="Flectar Mail Storage settings with local usage, mail on this device, database snapshot, and account backup controls">
+  <img src="../resources/screenshots/desktop-storage-light.png" alt="Flectar Mail Storage settings with local usage, mail on this device, and a database snapshot">
 </picture>
 
 ## Log and diagnostics
@@ -2561,7 +2660,7 @@ It is in `flectar-mail.log`, with the part before that in
 - **macOS**: `~/Library/Logs/Flectar Mail`
 - **Windows**: `%LOCALAPPDATA%\flectar-mail\logs`, or
   `%LOCALAPPDATA%\Packages\<package family name>\LocalCache\Local\flectar-mail\logs`
-  for a new install from the Microsoft Store
+  for a new install from the Microsoft Store or a managed package
 
 Each file holds up to 512 KB and about a week. Deleting all data in Settings →
 Storage deletes them as well. On Linux and macOS, the app shows warnings and
@@ -2614,6 +2713,13 @@ explained instead of changed silently, and POP3 accounts keep their rule for
 removing mail from the server. Thunderbird identities set to leave out the
 `-- ` line above signatures keep doing so. Existing accounts are never
 modified, and passwords are never imported.
+
+For each new account, review the sender addresses and where replies go.
+Extra addresses start checked unless they would become the default sender
+or send replies somewhere other than that address or the account address.
+You can add others later in Settings → Accounts.
+Signatures are saved for manual use. Only the ones you select appear
+automatically on new messages and replies.
 
 Saved mail comes over the same way: Thunderbird's Local Folders and the mail
 its POP3 accounts downloaded, mbox files such as a Google Takeout export or
@@ -2676,9 +2782,9 @@ messages, events, and contacts the full screen when they need it.
 
 Swipe a message in the list to the left to archive it, or to the right to mark
 it as read or unread. The row uncovers what the swipe does, in color once it
-has moved far enough. Let go then to do it, or move the row back first to leave
-the message as it is. [Undo](#undo) works as it does for the same action chosen
-from a menu.
+has moved far enough, which an iPhone or an Android phone also lets you feel.
+Let go then to do it, or move the row back first to leave the message as it is.
+[Undo](#undo) works as it does for the same action chosen from a menu.
 
 **Swipe left** and **Swipe right** in Settings → General → Reading choose what
 each does: archive, move to trash, mark as read or unread, star, move to a

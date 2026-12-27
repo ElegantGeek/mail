@@ -85,6 +85,8 @@ mod import_controller;
 mod input_method;
 mod installed_fonts;
 mod invitation;
+#[cfg(target_os = "windows")]
+mod jump_list;
 mod kept_messages;
 mod keyboard_keys;
 mod label_keys;
@@ -158,6 +160,7 @@ mod photo_shrink;
 mod plain_text_view;
 pub mod platform;
 mod popup_back;
+mod popup_place;
 mod preview_controls;
 mod print_page;
 pub mod qr_scanner;
@@ -167,6 +170,7 @@ pub use qr_scanner::{
 mod quick_reply;
 mod read_marking;
 mod read_receipts;
+mod refused_recipients;
 mod remote_images;
 mod reader_clipboard;
 mod reader_host;
@@ -236,6 +240,7 @@ mod text_search;
 mod text_size;
 mod theme;
 mod tile_rows;
+mod touch_feedback;
 mod translation;
 mod tray;
 mod ui_dispatch;
@@ -1902,6 +1907,8 @@ fn apply_language(app: &AppWindow, preference: &str) {
     translation::language_changed(app, selected, language_mode != "system");
     #[cfg(target_os = "macos")]
     menu_bar::reload();
+    #[cfg(target_os = "windows")]
+    jump_list::offer_new_email(app.global::<I18n>().invoke_jump_list_new_email());
 }
 
 impl InboxState {
@@ -2814,6 +2821,10 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     app.global::<MailListNavigation>()
         .on_target(mail_navigation::target);
     app.global::<KeyboardKeys>().on_chord(keyboard_keys::chord);
+    #[cfg(desktop)]
+    label_keys::find_number_keys(&app.global::<NumberKeys>());
+    app.global::<PopupMenuSpace>()
+        .on_popup_place(popup_place::on_top(&app));
     if let Some(width) = startup_presentation.workspace_list_pane_width {
         app.set_workspace_list_pane_width(width as f32);
     }
@@ -2852,6 +2863,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     window_chrome::appearance_changed(&app);
     #[cfg(mobile)]
     platform::watch_edge_swipes(&app);
+    touch_feedback::tell_presses(&app);
+    #[cfg(mobile)]
+    touch_feedback::watch(&app);
+    #[cfg(mobile)]
+    platform::watch_status_bar(&app);
     app_icon::apply(&app, startup_presentation.app_icon);
     app.set_app_version(app_version().into());
     #[cfg(desktop)]
@@ -5936,6 +5952,11 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         {
             undo::sends_uncertain(&app);
         }
+        if pending.recipients_refused
+            && let Some(app) = mail_update_app.upgrade()
+        {
+            undo::recipients_refused(&app);
+        }
         if let Some(requests) = pending.send_permissions
             && let Some(app) = mail_update_app.upgrade()
         {
@@ -6588,7 +6609,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                         refresh_list_metadata(&app, &startup_state);
                     }
                 },
-                StartupUpdate::Calendar { generation, month, snapshot: StartupCalendarSnapshot {
+                StartupUpdate::Calendar { generation, month, date, snapshot: StartupCalendarSnapshot {
                     calendar_connections,
                     carddav_connections,
                     jmap_contacts,
@@ -6611,7 +6632,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                     }
                     let editor_asked = {
                         let mut calendar = startup_calendar.borrow_mut();
-                        calendar.events = calendar_events;
+                        calendar.take_events(month, date, calendar_events);
                         calendar.accounts = calendar_accounts;
                         calendar.sources = calendar_sources;
                         calendar.keep_hidden(hidden_calendars);
@@ -6782,15 +6803,19 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
         } else if view == "calendar" {
             // The line for the current time shows again with the events.
             app.set_calendar_now_minutes(-1);
-            let month = product_calendar.borrow().visible_month;
+            let (month, date) = {
+                let calendar = product_calendar.borrow();
+                (calendar.visible_month, calendar.selected_date)
+            };
             let accounts = product_state.borrow().connected_accounts.clone();
             let updates = product_updates.clone();
             product_runtime.spawn(async move {
-                let snapshot = load_startup_calendar_snapshot(&core, &accounts, month).await;
+                let snapshot = load_startup_calendar_snapshot(&core, &accounts, month, date).await;
                 let _ = updates
                     .send(StartupUpdate::Calendar {
                         generation,
                         month,
+                        date,
                         snapshot,
                     })
                     .await;
@@ -7200,10 +7225,15 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             }
             if let Some(removal) = update.account_removal.as_ref() {
                 let mut calendar = removal_calendar.borrow_mut();
-                if calendar.visible_month == removal.calendar_month
-                    && let Some(events) = removal.calendar_events.as_ref()
-                {
-                    calendar.events = events.clone();
+                // What another day read meanwhile can be from before the removal.
+                let gone = removal.removed_accounts();
+                calendar.events.retain(|event| !gone.contains(&event.account_id));
+                if let Some(events) = removal.calendar_events.as_ref() {
+                    calendar.take_events(
+                        removal.calendar_month,
+                        removal.calendar_date,
+                        events.clone(),
+                    );
                 }
                 if let Some(sources) = removal.calendar_sources.as_ref() {
                     calendar.sources = sources.clone();
@@ -7327,7 +7357,6 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
             return;
         }
         let account_id = i64::from(account_id);
-        let calendar_month = calendar_for_account_delete.borrow().visible_month;
         let (core, view, local, shared_mailboxes) = {
             let state = state_for_account_delete.borrow();
             let Some(core) = state.core.clone() else {
@@ -7367,7 +7396,7 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
                 .collect::<Vec<_>>();
             (
                 core,
-                RemovalView::of(&state, &going, calendar_month),
+                RemovalView::of(&state, &going, &calendar_for_account_delete.borrow()),
                 local,
                 shared_mailboxes,
             )

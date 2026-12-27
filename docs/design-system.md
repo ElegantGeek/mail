@@ -93,13 +93,14 @@ square, as tall as a control (`LayoutMetrics.desktop-icon-button-size`, shadcn's
 phone. In a dense row, such as a mail row's quick actions, it is a 32 px square
 with a 16 px icon (`LayoutMetrics.small-icon-size`).
 
-**Tabs** (`tabs.slint`) switch between views or sections, such as Week, Month
-and Agenda, or the sections of an account's settings. The chosen tab is raised
-on a muted track. When the labels don't fit side by side, the tabs stack, unless
-`stack-when-narrow` is off for a short set that always fits. Actions stay
-outside the tabs. Today moves whichever view is shown to today, so it's a button
-beside them. The arrow keys move to the next or previous tab and choose it, and
-Home and End go to the first and last, as the
+**Tabs** (`tabs.slint`) switch between views or sections, such as Day, Week,
+Month and Agenda, or the sections of an account's settings. The chosen tab is
+raised on a muted track. When the labels don't fit side by side, the tabs stack,
+unless `stack-when-narrow` is off for a short set that always fits. In a
+toolbar whose title they would cut, a menu button takes their place, as in the
+calendar. Actions stay outside the tabs. Today moves whichever view is shown to
+today, so it's a button beside them. The arrow keys move to the next or previous
+tab and choose it, and Home and End go to the first and last, as the
 [WAI-ARIA tabs pattern](https://www.w3.org/WAI/ARIA/apg/patterns/tabs/) has it.
 
 **Select** (`select.slint`) chooses one value from a list. It looks like a text
@@ -118,8 +119,9 @@ anything. Finding a value by typing its first letters isn't there yet.
 menu: the choice's name, its dot where it has one, and a chevron. The menu is
 the app's own and takes its entries as that one does. `on-bar` is for a button
 on a bar, such as the one at the window's top, where a look draws it as that
-bar's own buttons, and `selected` is for a choice that narrows what the view
-shows, which a look may mark. The keys follow the
+bar's own buttons, `toolbar` is for one beside a toolbar's icon buttons, as a
+button's is, and `selected` is for a choice that narrows what the view shows,
+which a look may mark. The keys follow the
 [WAI-ARIA menu button](https://www.w3.org/WAI/ARIA/apg/patterns/menu-button/).
 Return, Space and Down open the menu on its first entry, and a press on the
 button of an open menu closes it. The profile switcher is one
@@ -129,12 +131,28 @@ button of an open menu closes it. The profile switcher is one
 **Text field** (`LineEdit` in `controls.slint`) and **text area** (`TextEdit`
 in `controls.slint`) take typed text. A text area is at least 80 px tall.
 Screen readers call them by their `input-label`, or else by their placeholder,
-so each one has at least one of the two.
+so each one has at least one of the two. Longer text scrolls with the caret,
+sideways in a text field (`line-input.slint`), which shows the start of its text
+while another part of the window has the keyboard. Each also says what it takes
+with its `text-kind`, which a phone's keyboard goes by. Prose, the default,
+starts with a capital and is corrected. A `title`, which is what a folder, a
+label or a file is called, starts with one too and stays as it is typed, and a
+name has a capital for each word. An address, a name to sign in with, a code, a
+link or a date is `verbatim`, and Android's keyboards don't learn from it. A
+number brings up number keys, and in a search the Return key says Search and
+puts the keyboard away.
 
 **Address field** (`AddressField` in `controls.slint`) takes email addresses
 separated by commas, such as an event's attendees. It looks like a text field
 and wraps the addresses onto more lines as they grow, up to five, then scrolls
 to the caret. Return doesn't start a new line.
+
+**Text menu** (`TextMenu` in `text-menu.slint`) is the menu of these fields, of
+the recipient row, the composer's subject and an event's description, with Cut,
+Copy, Paste and Select all. A right click opens it, and the Menu key and
+Shift+F10 open it under the cursor. A password can be pasted but not copied.
+The menu has the focus while it is open. A field's `has-focus` stays true
+meanwhile, so it keeps its focus ring and doesn't save or make a chip yet.
 
 **Recipient row** (`RecipientRow` in `composer-controls.slint`) is the
 composer's To, Cc and Bcc. Each address is a chip that shows the person's name
@@ -484,17 +502,38 @@ what stands beside the sidebar reads that.
 - A list below something else scrolls with it on a phone held sideways, such as
   the chosen day's events below the calendar's month. The bars above slide away
   as they do over a list alone.
+- A page goes back to its top when its tab is tapped again, as a
+  [navigation bar](https://m3.material.io/components/navigation-bar/guidelines)
+  does, and when an iPhone's or iPad's
+  [status bar](https://developer.apple.com/documentation/uikit/uiscrollview/scrollstotop)
+  is tapped. A page that is all in one scroll view is a `PageScroll` with its name,
+  which is the view's or the one `back-step` in `ui/app.slint` has for a page over
+  it. A list hears of it through a `BackToTop` and seeks its first row. In the wide
+  layout every part of a view has the view's name, and the tap means the part
+  below it. A `PickerCard` sees to it by itself. Something that is there but
+  doesn't show has no name.
 - A list that a computer opens beside its button is a page of its own on a phone,
   such as an open message's labels. Its search field waits for a tap, since the
   keyboard would cover the choices (`PickerCard`). No row is marked for Return
   until something is typed or a key moves to one, as in Android's
   [touch mode](https://developer.android.com/develop/ui/views/touch-and-input/input-events#TouchMode).
 - A tap into a field shows the keyboard again after it was put away, and
-  Android's long press selects the word at the cursor. A `TextInput` sees to both
-  by itself. Where the app draws the text and lays a `TouchArea` over the input,
-  as for a message's text, Rust calls `input_method::text_pressed` once the press
-  has moved the cursor and `input_method::show_keyboard_again` when the finger
-  lifts.
+  Android's long press selects a word. A `TextInput` sees to both by itself.
+  Where the app draws the text and lays a `TextPressArea` over the input, as for
+  a message's text, Rust calls `input_method::text_pressed` once the press has
+  moved the cursor, `input_method::text_held` once a held finger has selected the
+  word under it, and `input_method::show_keyboard_again` when the finger lifts.
+  Such an input takes over what the app shows as selected each time it gets the
+  focus, and Rust then calls `input_method::shows_in_field`. Where a tap opens
+  something of the app's own, as on a misspelled word, it calls
+  `input_method::tap_is_answered`, and iOS shows no menu there.
+- What a finger holds answers after the phone's own time, which people can choose
+  on Android. Ask `TouchFeedback.left-to-hold` for the rest of it as a press comes
+  and call `TouchFeedback.held` as the thing answers, so that the finger feels it.
+  A swipe or a pull that acts once it has gone far enough calls `begun` and
+  `armed`. Nothing else is felt, since
+  [too much of it](https://developer.apple.com/design/human-interface-guidelines/playing-haptics)
+  tells people nothing.
 
 ## Looks
 
@@ -832,10 +871,12 @@ and the names from a `model-titles` list or beside a `dot` stay as they are. On 
 Mac it is an `NSMenu`, where the app's menu would open or, for a select, over its
 field. A select, a menu's button and every button with `opens-menu: true` open on
 the press there (`ControlMetrics.menus-on-press`), so one press can open a menu,
-move to an entry and choose it. They leave the cursor in the text it is in, since
-an iPhone's keyboard goes away with it. On iOS it is the `UIMenu` of a clear
-button in that place, which the app presses. iOS lets it do so since 17.4, and
-before that the look draws its menus.
+move to an entry and choose it. A finger that rests on one in a page that scrolls
+may still want to scroll, so that menu opens as the finger lifts
+(`TouchFeedback.opens-at-press`). These controls leave the cursor in the text it
+is in, since an iPhone's keyboard goes away with it. On iOS it is the `UIMenu` of
+a clear button in that place, which the app presses. iOS lets it do so since
+17.4, and before that the look draws its menus.
 
 `src/look/apple/alerts.rs` asks a question with an `NSAlert`, a sheet of the
 window, or with a `UIAlertController`. A question that has a step before its
@@ -985,14 +1026,17 @@ a comment by the token it is. On Android 12 and later its colors are the light
 and the dark scheme Android makes from the user's wallpaper, which the Java host
 reads and `src/look/material.rs` hands the look (`MaterialSchemes`), and
 elsewhere Material 3's baseline schemes. Slint can't give them, since it takes
-the accent of the app's own theme. What can be pressed has Material's ripple,
-which starts where the finger went down (`ripple.slint`). Its shapes and its
-icons of one color are Material's too, so Settings leaves the palette, the
-corners and the icon style out here as well. Its font is the app's own. A
-destination in its rail shows its name under the icon and the floating button
-its name beside it, each from the `label` an `IconButton` hands its face. An
-icon that only decorates is the plain symbol, and the filled one marks what is
-chosen or switched on (`ui/icons/material/README.md`).
+the accent of the app's own theme. A view draws with the page's colors on what
+is chosen. Where those can't be read on the scheme's own color for it, as with
+the stronger contrast that Android's settings offer, it stands on the highest
+surface instead (`M3.ground`). What can be pressed has Material's ripple, which
+starts where the finger went down (`ripple.slint`). Its shapes and its icons of
+one color are Material's too, so Settings leaves the palette, the corners and
+the icon style out here as well. Its font is the app's own. A destination in its
+rail shows its name under the icon and the floating button its name beside it,
+each from the `label` an `IconButton` hands its face. An icon that only
+decorates is the plain symbol, and the filled one marks what is chosen or
+switched on (`ui/icons/material/README.md`).
 
 The Apple-style look, `ui/looks/apple`, is built in with the Cargo feature
 `look-apple`. It follows macOS 27, and its measures were taken from the system's
@@ -1044,8 +1088,11 @@ sidebar's head, and the capsule comes after them. Under them the profile
 switcher is a pop-up button with a quiet fill. With tabs on, the strip starts
 beside the sidebar (`TabStripMetrics.beside-sidebar`), whose head then holds the
 window's buttons and the profile switcher, a capsule of glass as tall as the
-tabs' track (`MenuButtonFace`, `TabStripMetrics.profile-height`). While no
-sidebar shows, the column of destinations starts under that row. In every look
+tabs' track (`MenuButtonFace`, `TabStripMetrics.profile-height`). The switcher
+starts where the sidebar's rows do, or after the window's buttons. In a language
+whose "All accounts" is too long for that room it stands beside the sidebar
+instead, before the tabs. While no sidebar shows, the column of destinations
+starts under that row. In every look
 AppKit places a Mac's window buttons itself: the window has an empty toolbar,
 which puts them in the middle of a row 52 px tall (`WindowChrome.band-height`,
 `src/window_chrome/macos.rs`). The message list has its name over it, with the
@@ -1265,20 +1312,49 @@ The App Store allows an iOS app 4 GB uncompressed, and each of its binaries
 ([App Store Connect Help](https://developer.apple.com/help/app-store-connect/reference/maximum-build-file-sizes/)).
 The program has 121,896,960 bytes of them and the look's library 121,782,272.
 
-### A look's pictures
+### The pictures of the app
 
-The README shows each look on the system it is made for, since a look's font,
-its icons and the ground of its window may be that system's own.
+The README, the feature pages and the website show the released app as people see
+it. Every picture is a photograph, which the system takes from its own screen, and
+all of them are made in the same way:
 
-Twelve pictures are made as photographs of the released app, which the system
-takes from its own screen. Windows 11 takes the Windows-style look's and
-`frameless/windows-*`, macOS takes the Apple-style look's, `frameless/macos-*`,
-`desktop-light` and `desktop-dark`, and an iPhone takes
-`looks/apple-mobile-*`. On a computer the system's own wallpaper is behind the
-window. Only the desktop around the window is cut away, and on Windows the thin
-border the system draws around it. No color is changed and nothing is scaled.
-Remote images are switched on for the pictures, which the app leaves off at
-first. `FLECTAR_LOOK` names the look, which people choose in Settings.
+- On a computer the picture is the window alone, cut at its edge without its shadow.
+  A window with round corners keeps them, clear outside, and one with square corners
+  stays square. The corners come from the system's own photograph of the window or,
+  on Windows, from two photographs, on black and on white. On Windows the thin border
+  around the window is cut away too.
+- Every such picture is 1320 x 800 points at two pixels each, which is 2640 x 1600
+  pixels. Omarchy draws a colored line around the window, which counts as a part
+  of it.
+- On a phone and on a tablet the picture is the whole screen with the system's own
+  bar, clear outside its round corners. Android's emulator has a square display. Its
+  round corners are cut after the shapes Google publishes for a Pixel 9 Pro and a Pixel
+  Tablet, and its battery and signal are full.
+- No color is changed, nothing is scaled and nothing is painted.
+
+Each look is shown on the system it is made for, since its font, its icons and
+the ground of its window may be that system's own:
+
+| Pictures | System |
+|---|---|
+| `looks/windows`, `frameless/windows` | Windows 11 |
+| `desktop*`, `frameless/macos` | macOS 26 |
+| `looks/apple` | macOS 27, whose design the look follows |
+| `frameless/linux-gnome` | GNOME on Fedora |
+| `frameless/linux-kde` | KDE Plasma on Fedora |
+| `looks/omarchy` | Omarchy's newest release, with two of its themes |
+| `looks/material` | An Android tablet |
+| `mobile`, `looks/material-mobile` | An Android phone |
+| `looks/apple-mobile` | An iPhone |
+
+`looks/apple-light.png` and `looks/apple-dark.png` show the app as built after
+0.1.0-beta.2, until the next release's photographs take their place.
+
+A desktop is set up as on a new computer: its own wallpaper, its own window buttons
+and, for Omarchy, exactly the fonts Omarchy installs. GNOME has the fonts that stand in
+for Arial, Times and Courier, which Fedora Workstation installs with its office programs.
+Remote images are switched on
+for the pictures, which the app leaves off at first.
 
 GitHub's machines have no screen of high resolution, so the script adds one. On a
 Mac it also shows macOS's own wallpaper file in a window under all others where
@@ -1286,39 +1362,36 @@ macOS leaves it off, and sets transparency, motion and scroll bars as on a new
 Mac. On Windows it has Mica drawn without a graphics card. The clock stands at the
 demo mail's day.
 
-The iPhone is Apple's simulator. The released iPhone package runs on a real
-iPhone only, so the simulator gets the same version built for it from the
+The Android phone and tablet are Google's emulator, which runs the released
+package. The iPhone is Apple's simulator. The released iPhone package runs on a
+real iPhone only, so the simulator gets the same version built for it from the
 release's tag, with nothing changed in it. It is built without the app's Google
 and Microsoft registrations, which only a release gets. It is optimized less,
 which no picture shows. The app has the permission for notifications beforehand,
-since iOS would otherwise ask for it in front of the list. simctl takes the
-photograph with the round corners and the black island of the iPhone's display.
+since iOS would otherwise ask for it in front of the list.
 
-`scripts/photographs/photograph.py` takes them. It starts a small mail
-server with the demo mailbox on the same machine, and the app fetches its mail
-from there. It deletes the app's data on the machine first, so it runs only on
-GitHub's. The Photographs workflow starts it for a release when asked to, with
-the release's tag:
+`scripts/photographs/photograph.py` takes them. It starts a small server with the
+demo mailbox, its calendars, contacts and files on the same machine, and the app
+fetches them from there. It deletes the app's data on the machine first, so it runs
+only on GitHub's. The Photographs workflow starts it for a release when asked to,
+with the release's tag:
 
 1. Run it once the release is out:
-   `gh workflow run photographs.yml -f tag=v0.1.0-beta.2`. Windows and macOS
-   take minutes. The iPhone's app is compiled first, which takes about two
-   hours.
+   `gh workflow run photographs.yml -f tag=v0.1.0-beta.2`. The iPhone's app is
+   compiled first, which takes about two hours. The others take less than one.
 2. Look at every picture closely, and at the uncut photographs in `screens`.
+   `machine.txt` names the system and the app's version, and `image.txt` the image a
+   Linux desktop came from.
 3. Make the files smaller without loss, with `oxipng -o 4`, and copy what is in
    `pictures` over `resources/screenshots`.
 
 What a system needs for this is in a module of its own beside the script, such
-as `windows.py`, `mac.py` and `iphone.py`. The script's first lines say what
+as `windows.py`, `mac.py` and `android.py`. The script's first lines say what
 each of its functions does.
 
-`scripts/generate-look-screenshots.sh` draws the pictures of the other looks
-offscreen, from the app's real window and the fixture of the other screenshots
-(`src/screenshot_looks.rs`): Omarchy's and the Material-style look's, both on
-Linux. The Look screenshots workflow runs it when asked to, and the pictures in
-its artifacts go in `resources/screenshots/looks`. `apple-light.png` and
-`apple-dark.png` there are still drawn ones, until a release's photographs take
-their place.
+`scripts/generate-look-screenshots.sh` draws a look offscreen, from the app's real
+window and the fixture of the other screenshots (`src/screenshot_looks.rs`). That
+shows a change before it is released. Its pictures don't go in the README.
 
 ### Keeping a face free
 

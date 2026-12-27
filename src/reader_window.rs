@@ -366,6 +366,9 @@ fn open_row(
         .global::<QuickReply>()
         .set_offered(app.global::<QuickReply>().get_offered());
     crate::shortcuts::show_in(&window.global::<Shortcuts>());
+    window
+        .global::<crate::PopupMenuSpace>()
+        .on_popup_place(crate::popup_place::on_top(&window));
     crate::date_fields_ui::install(&window, crate::date_format::current);
     crate::date_fields_ui::set_today(&window, chrono::Local::now().date_naive());
     let renderer = new_renderer(windows, &window, id);
@@ -1086,10 +1089,11 @@ fn watch(window: &ReaderWindow, id: u64) {
                 .unwrap_or(false);
             minimized_changed(id, minimized);
         }
-        #[cfg(appkit_look)]
         if let WindowEvent::Focused(focused) = event
             && let Some(window) = help.upgrade()
         {
+            window.global::<crate::WindowChrome>().set_active(*focused);
+            #[cfg(appkit_look)]
             crate::look::apple::settings::set_in_front(&window, *focused);
         }
         #[cfg(system_material)]

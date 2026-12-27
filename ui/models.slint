@@ -803,12 +803,14 @@ export struct ComposeLink {
 
 // The files of a forwarded message that couldn't be fetched: why, as ComposeLink says it,
 // for the `count` files the user can do most about, "" without any. `retry` when asking
-// again may bring some, and `trying` while it does.
+// again may bring some, and `trying` while it does. With `original` it is the message's
+// text that isn't here, and `why` is "coming" until that was tried.
 export struct ComposeMissing {
     why: string,
     count: int,
     retry: bool,
     trying: bool,
+    original: bool,
 }
 
 // The files a message would go out without: how many, the first `names`, one a line, how
@@ -918,7 +920,8 @@ export struct ContactSidebarRow {
 // order, and `open` tells whether it shows its content.
 export struct ReaderItem { name: string, url: string, kind: string, y: float, section: int, open: bool, rtl: bool }
 export struct ReaderImage { x: float, y: float, width: float, height: float, alt: string, state: string }
-export struct ReaderCaret { x: float, y: float, height: float, valid: bool }
+// `line-left` and `line-right` are where the caret's line begins and ends.
+export struct ReaderCaret { x: float, y: float, height: float, line-left: float, line-right: float, valid: bool }
 export struct ReaderRect { x: float, y: float, width: float, height: float }
 // The button that opens the end of a message that repeats an earlier one, in
 // the body's coordinates. The body draws it, the interface makes it a button.

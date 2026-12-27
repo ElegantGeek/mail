@@ -2619,6 +2619,8 @@ pub struct MessageDetail {
     /// For a message one sent, the read receipts that came back for it,
     /// earliest first.
     pub returned_receipts: Vec<ReturnedReceipt>,
+    /// For a message one sent, the recipients that the server refused.
+    pub refused_recipients: Vec<RefusedRecipient>,
     /// Its body shows messages it carries below its own text, such as a
     /// forward sent as an attachment or the messages of a digest (#455,
     /// #257). Their senders wrote those, not its own.
@@ -2704,6 +2706,31 @@ pub struct ReturnedReceipt {
     pub disposition: Disposition,
     /// When the receipt was written, in milliseconds since the Unix epoch.
     pub reported_at: i64,
+}
+
+/// A recipient that the mail server refused, though it took the message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefusedRecipient {
+    pub email: String,
+    /// The server's words.
+    pub reason: String,
+}
+
+/// A message that went out, or waits to, without some of its recipients.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartlyRefused {
+    pub message_id: i64,
+    pub recipients: Vec<RefusedRecipient>,
+}
+
+/// The recipients that the server refused, in the fields of the message.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RefusedAsAddressed {
+    pub to: Vec<Address>,
+    pub cc: Vec<Address>,
+    pub bcc: Vec<Address>,
 }
 
 /// How a read receipt request is answered.
@@ -3187,15 +3214,25 @@ pub struct SearchPage {
     pub next_cursor: Option<SearchCursor>,
 }
 
-/// Where a server search of one account goes on from: Gmail's page token, how
-/// many results JMAP gave already, or for IMAP each folder with the UID its
-/// next results are below.
+/// Where a server search of one account goes on from: Gmail's page token or
+/// the link to Microsoft Graph's next page, how many results JMAP or this run
+/// of Graph's gave already, or for IMAP each folder with the UID its next
+/// results are below.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerSearchCursor {
     pub page_token: Option<String>,
     pub position: u64,
     pub below: Vec<(i64, u32)>,
+    /// The last day, as `2026-01-31`, of the mail this run of Graph's
+    /// results is from. One run ends after 1,000 messages, and the next goes
+    /// on with the mail before.
+    #[serde(default)]
+    pub sent_until: Option<String>,
+    /// When the oldest message of this run was sent, in milliseconds since
+    /// the epoch.
+    #[serde(default)]
+    pub oldest_sent: Option<i64>,
 }
 
 /// A page of what accounts' servers found for a search, past what this
@@ -3210,8 +3247,8 @@ pub struct ServerSearchPage {
     /// Where each account's search goes on from. An account that found all
     /// its server has isn't here.
     pub cursors: Vec<(i64, ServerSearchCursor)>,
-    /// Accounts whose servers can't be searched: POP3, and mail kept only on
-    /// this device.
+    /// Accounts whose servers can't be searched: POP3, Exchange Server, and
+    /// mail kept only on this device.
     pub unsearchable: Vec<i64>,
     /// Accounts whose search failed, with why.
     pub failed: Vec<(i64, String)>,
@@ -3579,10 +3616,34 @@ pub struct MissingFile {
     pub attachment_id: Option<i64>,
     pub filename: Option<String>,
     pub size: Option<i64>,
+    /// It is no file but the message's text, which a reply or forward shows
+    /// below what was written: the names of its files as known without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_beside: Option<Vec<String>>,
 }
 
 impl MissingFile {
+    /// The text of message `message_id`, of which `files` are known.
+    pub fn text_of(message_id: i64, files: Vec<String>) -> Self {
+        Self {
+            message_id,
+            header_id: None,
+            attachment_id: None,
+            filename: None,
+            size: None,
+            text_beside: Some(files),
+        }
+    }
+
+    /// Whether the text of a message is missing, and not a file.
+    pub fn is_text(&self) -> bool {
+        self.text_beside.is_some()
+    }
+
     pub fn name(&self) -> String {
+        if self.is_text() {
+            return "the text of the original message".into();
+        }
         self.filename.clone().unwrap_or_else(|| "attachment".into())
     }
 }
@@ -4942,9 +5003,15 @@ pub struct Settings {
     /// window of their own instead of over the mail (#254).
     #[serde(default)]
     pub compose_in_window: bool,
+    /// Marks such as `**bold**` turn into formatting while a message is written.
+    #[serde(default)]
+    pub compose_markdown: bool,
     /// On the desktop, a field under the open message takes a reply to it.
     #[serde(default)]
     pub reply_under_message: bool,
+    /// Replies and forwards have a button that also archives the conversation (#1862).
+    #[serde(default)]
+    pub send_and_archive: bool,
     /// The account new messages start from on this device (#571), or none
     /// for the account the mail view shows. Replies and forwards answer
     /// from the address the message reached either way. Account ids differ
@@ -5495,7 +5562,9 @@ impl Default for Settings {
             compose_font: default_compose_font(),
             compose_text_size: default_compose_text_size(),
             compose_in_window: false,
+            compose_markdown: false,
             reply_under_message: false,
+            send_and_archive: false,
             new_mail_account: None,
             link_expiry_days: default_link_expiry_days(),
             link_password: false,
@@ -6264,7 +6333,9 @@ mod tests {
         assert!(s.conversation_view);
         // Messages are written over the mail until Settings says otherwise.
         assert!(!s.compose_in_window);
+        assert!(!s.compose_markdown);
         assert!(!s.reply_under_message);
+        assert!(!s.send_and_archive);
         // New mail starts from the account the mail view shows.
         assert_eq!(s.new_mail_account, None);
         // One message is open at a time until Settings says otherwise.

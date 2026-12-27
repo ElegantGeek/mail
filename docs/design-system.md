@@ -455,6 +455,9 @@ what stands beside the sidebar reads that.
   above Cancel. A narrow window or a long translation stacks the buttons in the
   same order, and Tab and screen readers reach them from top to bottom.
 - Tabs stack when their labels don't fit.
+- A name a little too wide for its place gets smaller, such as those in the bar at
+  the bottom. `FittingSize` says by how much. It measures the smaller name too,
+  since small letters can stand wider apart.
 - Each workspace's create action, such as New email, is the floating button in
   the bottom corner.
 - The app draws behind the system's own bars, as
@@ -882,9 +885,10 @@ runs. Its corners are WinUI's and its sidebar icons are of one color, so its
 `SettingsMetrics.offers-palette` is false and Settings leaves the palette, the
 corners and the icon style out here too, and keeps the choice of light or dark.
 Its font is Windows' own, which the app can't carry with it: `font.slint` names
-Segoe UI Variable, and a system without it shows its own interface font. The
-size of all text follows Text size in Windows' Settings, in every look and while
-the app is open (`src/text_size.rs`).
+Segoe UI Variable, and a system without it shows its own interface font. The app
+sets each text in the font's design for its size, as Windows does. The size of
+all text follows Text size in Windows' Settings, in every look and while the app
+is open (`src/text_size.rs`).
 
 The window's own ground, under the rail and the tab strip, is the material
 Windows draws behind a window that stays open: Mica, and Mica Alt under a tab
@@ -929,7 +933,8 @@ Its scroll bars are WinUI's (`ScrollBarFace`). They show as a thin line while
 the pointer moves over the window, widen to a bar with arrow buttons once it
 rests on them, and go two seconds after it stopped, unless the user has Windows
 always show them. The mark beside the chosen folder slides from the last one to
-the next (`SidebarMetrics.mark-slides`, `selection-pill.slint`).
+the next (`SidebarMetrics.mark-slides`, `selection-pill.slint`), and that row's
+label keeps its weight.
 
 The content stands on a layer over the ground, as in a WinUI navigation view.
 The layer is the window's: `SwitcherSlot` draws it under the workspaces, so
@@ -1006,8 +1011,9 @@ and black on the light blue that Increase Contrast gives a dark iPhone
 (`Apple.on-accent`), as on UIKit's prominent glass button. Its corners and
 its icons of one color are its own, so Settings leaves the palette, the corners
 and the icon style out here as well. `font.slint` names no
-font, and the app is set in the system's own. On a phone its text follows the
-system's size as in every look. The chosen row of Settings, and of the message
+font, and the app is set in the system's own, in the design and with the
+tracking that Apple gives each size. On a phone its text follows the system's
+size as in every look. The chosen row of Settings, and of the message
 list where a pointer is used, is filled with the accent under white text
 (`accent-selection` in `SettingsMetrics` and `MailListMetrics`, and `on-accent`
 on `SidebarRowFace`), and so is the row under the pointer in a menu

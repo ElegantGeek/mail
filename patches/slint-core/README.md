@@ -104,6 +104,13 @@ message it covered Send.
 On iOS every scroll view gives as it is pulled past its edge. A list of Slint
 1.19 doesn't at its top, unless the application binds its `content-y`.
 
+The interface fonts of Apple's systems and of Windows 11 have a design for each
+size of text. Slint 1.19 never asks for one. It lays every text out in the
+design the font has by default, and on an iPhone Skia then draws the letters of
+the one for the smallest size into that. The "…" of a line that is cut off is
+drawn with the settings of the letters before it, even where it comes from
+another font.
+
 ## Sources and adaptation
 
 `crates/i-slint-core` is the published 1.19.1 archive, revision
@@ -416,6 +423,19 @@ shaped and its lines are broken, and its layouts stay in the cache with what
 they didn't use. A short text took 5018 bytes and takes 2923. Only a text whose
 number of lines changed is copied, not one that is drawn again.
 
+`0046-the-design-for-a-texts-size.patch` asks these fonts for the design for the
+size of a text (`opsz`), as both systems do by themselves
+([Apple](https://developer.apple.com/design/human-interface-guidelines/typography),
+[Microsoft](https://learn.microsoft.com/windows/apps/design/signature-experiences/typography)).
+Apple's goes by the logical size, as the tracking does with the patch in
+`patches/parley`. There every text asks for it, since the system's font also has
+the letters that a font asked for by its name lacks. DirectWrite takes three
+quarters of the size for Segoe UI Variable, which is the size in points. Its own
+widths show so for 21 sizes from 9 to 68, in regular and semibold. The renderer
+gets the variation with each run of letters in a font that has the axis, since
+Skia otherwise takes a value of its own. The "…" of a line that is cut off keeps
+what its own font was asked for.
+
 `Cargo.toml.orig` is kept unchanged for provenance. The standalone lockfile is
 omitted, and the application lockfiles resolve the patched crate.
 
@@ -448,7 +468,8 @@ and which part of it shows, lets a list on iOS give at its top, taps nothing
 with a finger that stops a list, takes a swipe by the finger's own times, asks
 the application where the text is that it draws itself, places each end of a
 selection beside its own letter, pastes a line without its line break, asks the
-font for emoji first for an emoji and glides after a touchpad as other apps do
+font for emoji first for an emoji, asks a system's interface font for the design
+for a text's size and glides after a touchpad as other apps do
 (the times of patch 0032 can go before that, once a release has slint#15678 and
 its winit backend passes the time, which master doesn't yet, and GTK's measure
 and glide with slint#15680, though KDE's glide isn't in either),

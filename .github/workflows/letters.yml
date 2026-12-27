@@ -1,0 +1,80 @@
+name: Letters beside Apple's own
+
+# Temporary, on a throwaway branch: texts as the app sets them in the system's font, and the system's own below them.
+on:
+  push:
+    branches: [tmp/probe-ios-letters]
+permissions:
+  contents: read
+concurrency:
+  group: probe-ios-letters
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+  MACOSX_DEPLOYMENT_TARGET: "12.0"
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: before
+            commit: 54f5a2f29e2b66ea221f087db9493554dff2014d
+          - name: after
+            commit: ${{ github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          path: tree
+          ref: ${{ matrix.commit }}
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          path: probe
+          sparse-checkout: .probe
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: stable
+          targets: aarch64-apple-ios-sim, aarch64-apple-darwin
+      - run: bash probe/.probe/letters/build.sh tree aarch64-apple-darwin aarch64-apple-ios-sim
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: letters-${{ matrix.name }}
+          path: lib
+          retention-days: 3
+  compare:
+    name: ${{ matrix.os }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [xcode-27, macos-26, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          sparse-checkout: .probe
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: letters-before
+          path: before
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: letters-after
+          path: after
+      - if: matrix.os == 'macos-15'
+        run: echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
+      - run: bash .probe/letters/letters.sh
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: letters-on-${{ matrix.os }}
+          path: out
+          retention-days: 5

@@ -1,0 +1,19 @@
+name: Windows text
+on: { push: { branches: ["tmp/probe-windows-fonts"] } }
+permissions: { contents: read }
+jobs:
+  widths:
+    strategy: { fail-fast: false, matrix: { os: [windows-2025, windows-11-arm] } }
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - shell: pwsh
+        env: { TARGET: "${{ matrix.os == 'windows-11-arm' && 'arm64' || 'x64' }}" }
+        run: |
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          Get-ChildItem C:\Windows\Fonts\Seg*Var* | Format-Table Name, Length
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvarsall.bat`" $env:TARGET && cl /nologo /EHsc /std:c++17 /O2 optical.cpp /Fe:optical.exe"
+          .\optical.exe

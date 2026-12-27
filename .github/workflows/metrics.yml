@@ -1,0 +1,54 @@
+name: Apple text
+on:
+  push:
+    branches: [tmp/probe-apple-text]
+concurrency:
+  group: probe-apple-text
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, xcode-27]
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          sparse-checkout: .probe
+      - name: The Mac's own font
+        run: |
+          mkdir -p out
+          sw_vers | tee out/system.txt
+          python3 -m venv /tmp/env
+          /tmp/env/bin/pip -q install fonttools uharfbuzz
+          swiftc -O .probe/apple-text/widths.swift -o /tmp/widths
+          /tmp/widths > out/theirs.txt
+          grep -v "^width" out/theirs.txt
+          own=$(sed -n 's/^file .*file:\/\/\([^)]*\)).*/\1/p' out/theirs.txt | sed 's/%20/ /g')
+          [ -e "$own" ] || own=$(find /System/Library/Fonts -name 'SFNS.ttf' | head -n 1)
+          echo "font file: $own"
+          /tmp/env/bin/python .probe/apple-text/compare.py "$own" out/theirs.txt | tee out/mac.txt
+      - name: The iPhone's own font
+        if: always()
+        run: |
+          xcrun simctl list runtimes || true
+          find /Library/Developer/CoreSimulator/Volumes /Library/Developer/CoreSimulator/Profiles /System/Library/AssetsV2 -name 'SFUI*.ttf' 2>/dev/null | head -n 6 > out/phones.txt || true
+          cat out/phones.txt
+          n=0
+          while read -r file; do
+            n=$((n + 1)); echo "== $file"
+            /tmp/env/bin/python .probe/apple-text/compare.py "$file" out/theirs.txt > "out/phone-$n.txt" 2>&1 || true
+            head -n 150 "out/phone-$n.txt"
+          done < out/phones.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: apple-text-${{ matrix.os }}
+          path: out
+          retention-days: 5

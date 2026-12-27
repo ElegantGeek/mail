@@ -153,6 +153,7 @@ mod photo_shrink;
 mod plain_text_view;
 pub mod platform;
 mod popup_back;
+mod popup_place;
 mod preview_controls;
 mod print_page;
 pub mod qr_scanner;
@@ -2724,6 +2725,8 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     app.global::<MailListNavigation>()
         .on_target(mail_navigation::target);
     app.global::<KeyboardKeys>().on_chord(keyboard_keys::chord);
+    app.global::<PopupMenuSpace>()
+        .on_popup_place(popup_place::on_top(&app));
     if let Some(width) = startup_presentation.workspace_list_pane_width {
         app.set_workspace_list_pane_width(width as f32);
     }

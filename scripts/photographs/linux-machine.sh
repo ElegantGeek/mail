@@ -9,6 +9,11 @@
 # Omarchy, OMARCHY_PATH is a copy of its repository at its newest release.
 set -euo pipefail
 
+if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted ]]; then
+  echo "This changes the packages, the users and the settings of the computer. It runs only on GitHub's machines (.github/workflows/photographs.yml)." >&2
+  exit 1
+fi
+
 system=$1 package=$(realpath "$2") pictures=$3
 here=$(dirname "$(realpath "$0")")
 
@@ -58,7 +63,10 @@ omarchy() {
 case $system in
   gnome)
     desktop=GNOME
-    fedora gnome-shell gnome-backgrounds xdg-desktop-portal-gnome xdg-desktop-portal-gtk
+    # Fedora Workstation has these fonts with its office programs. Mail asks for Arial,
+    # and they stand in for it.
+    fedora gnome-shell gnome-backgrounds xdg-desktop-portal-gnome xdg-desktop-portal-gtk liberation-sans-fonts \
+      liberation-serif-fonts liberation-mono-fonts
     ;;
   kde)
     desktop=KDE
@@ -87,8 +95,6 @@ if [[ $system == omarchy ]]; then
   # Hyprland gets the graphics device from it.
   seatd -u alex > /dev/null 2>&1 &
 else
-  # GNOME reads and writes pictures in a sandbox of its own, which Ubuntu keeps others from making.
-  sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0
   # The desktops ask the system's own bus for who has signed in.
   mkdir -p /run/dbus
   dbus-daemon --system --fork

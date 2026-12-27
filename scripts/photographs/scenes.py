@@ -9,7 +9,7 @@ name in resources/screenshots. A picture that isn't here shows the open message.
 - `mail`: what arrives before it, a function of the demo's mailbox.
 - `before`: starts of the app before it, once for both themes. Each has `tabs` and
   `steps`, which are places to click and functions that are asked until they are true.
-  With `now` the clock is right meanwhile.
+- `themes`: the only ones it is taken in.
 - `turn`: 1 or more where it leaves something that other pictures would show. It
   comes after those of a lower turn in both themes.
 """
@@ -44,7 +44,6 @@ def list_alone(kept):
     """The minimal layout shows the list or a message, each on its own."""
     kept["tabs"][0]["location"].pop("conversation")
     return kept
-
 
 
 def pick(system, box):
@@ -89,7 +88,6 @@ SCENES = {
     "desktop-profiles": {"settings": {"showAccountBadges": True, "accountColors": {"1": "#8b5cf6", "2": "#f97316"}}},
     "desktop-tabs": {"tabs": every_workspace, "conversations": ["Invitation: Product review"]},
     "desktop-calendar": {"tabs": first(calendar("week"), "Calendar")},
-    "desktop-agenda": {"tabs": first(calendar("agenda"), "Calendar")},
     # Maya Chen, the fourth, who has written and been answered.
     "desktop-contacts": {"mail": "letters", "turn": 2, "tabs": first({"workspace": "contacts"}, "Contacts"), "clicks": [(400, 388)]},
     "desktop-storage": {"mail": "letters", "turn": 3, "before": [ATTACHMENTS, OLD_MAIL], "tabs": storage},
@@ -100,6 +98,12 @@ SCENES = {
     # and the earlier ones stand above.
     "desktop-thread": {"mail": "answer", "turn": 1, "top": (960, 560)},
 }
+# The Linux app stores show these beside the inbox.
+SCENES |= {f"frameless/linux-gnome-{name}": SCENES[f"desktop-{name}"] | {"themes": ["light"]} for name in ("thread", "calendar", "contacts")}
+# The stores for an iPhone and an iPad show these.
+SCENES |= {name: {"themes": ["light"]} for name in ("iphone", "ipad")}
+SCENES["iphone-agenda"] = {"themes": ["light"], "tabs": first(calendar("agenda"), "Calendar")}
+SCENES["ipad-calendar"] = SCENES["desktop-calendar"] | {"themes": ["light"]}
 
 
 def groups(paths):

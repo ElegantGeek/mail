@@ -1,0 +1,253 @@
+//! Where the keyboard goes among the rows of the mail sidebar (#1902),
+//! independent of widgets.
+
+use crate::{SidebarRow, SidebarRowKind, SidebarTarget};
+use slint::{Model, ModelExt, ModelRc, SharedString};
+
+/// How deep a row is, from the accounts and sections at 0. A label over a
+/// group of rows is none that the keyboard stops at.
+fn depth(row: &SidebarRow) -> Option<i32> {
+    use SidebarRowKind as Kind;
+    Some(match row.kind {
+        Kind::UnifiedHeading | Kind::AccountsHeading => return None,
+        Kind::FavoritesSection
+        | Kind::UnifiedSection
+        | Kind::CategoriesSection
+        | Kind::GlobalLabelsSection
+        | Kind::SavedSearchesSection
+        | Kind::Account => 0,
+        Kind::Folder => 1 + row.mailbox.depth,
+        Kind::AccountLabel => 2 + row.label.depth,
+        Kind::AccountLabelsMore | Kind::NewLabel => 2,
+        _ => 1,
+    })
+}
+
+/// Whether the row shows the rows below it, for one that can hide them.
+fn open(row: &SidebarRow) -> Option<bool> {
+    use SidebarRowKind as Kind;
+    match row.kind {
+        Kind::FavoritesSection
+        | Kind::UnifiedSection
+        | Kind::CategoriesSection
+        | Kind::GlobalLabelsSection
+        | Kind::SavedSearchesSection
+        | Kind::Account
+        | Kind::AccountLabelsSection
+        | Kind::AccountLabelsMore
+        | Kind::MailboxesMore => Some(row.open),
+        Kind::Folder => row.mailbox.has_children.then_some(row.mailbox.expanded),
+        Kind::AccountLabel => row.label.has_children.then_some(row.label.expanded),
+        _ => None,
+    }
+}
+
+/// The mailbox the row opens, as its click does. A folder that holds only
+/// folders opens none, and a saved search has an id instead.
+fn scope(row: &SidebarRow) -> SharedString {
+    use SidebarRowKind as Kind;
+    match row.kind {
+        Kind::UnifiedInbox => "Unified Inbox".into(),
+        Kind::UnifiedMailbox => row.mailbox.scope.clone(),
+        Kind::Folder | Kind::Favorite
+            if row.mailbox.is_selectable || row.mailbox.role != crate::MailboxRole::None =>
+        {
+            row.mailbox.scope.clone()
+        }
+        Kind::Snoozed => "Snoozed".into(),
+        Kind::Scheduled => "Scheduled".into(),
+        Kind::Important => "Important".into(),
+        Kind::Other => "Other".into(),
+        Kind::Category => slint::format!("Category:{}", row.label.id),
+        Kind::GlobalLabel => slint::format!("GlobalLabel:{}", row.label.id),
+        Kind::AccountLabel | Kind::FavoriteLabel => {
+            slint::format!("AccountLabel:{}", row.label.id)
+        }
+        _ => SharedString::default(),
+    }
+}
+
+/// The place of the row with this key, or -1. A binding that asks for it asks
+/// again when the rows change.
+pub(super) fn index(rows: ModelRc<SidebarRow>, key: SharedString) -> i32 {
+    rows.model_tracker().track_row_count_changes();
+    (0..rows.row_count())
+        .find(|index| {
+            rows.row_data_tracked(*index)
+                .is_some_and(|row| row.key == key && row.show_row)
+        })
+        .map_or(-1, |index| index as i32)
+}
+
+/// The row `movement` leads to. It starts at the row with the key `current`,
+/// or at the open mailbox when that one is gone. "open" prefers the open
+/// mailbox, and "current" stays. Without either row, all lead to the first,
+/// but "last". Above the first row there is none.
+///
+/// "in" opens a row, or goes to the first one in it, and "out" closes it, or
+/// goes to the one it is in, as in other trees.
+pub(super) fn target(
+    rows: ModelRc<SidebarRow>,
+    current: SharedString,
+    movement: SharedString,
+    selected_scope: SharedString,
+    selected_search: i32,
+) -> SidebarTarget {
+    let none = SidebarTarget {
+        index: -1,
+        ..Default::default()
+    };
+    let all = rows.iter().collect::<Vec<_>>();
+    // A row that is closing is on its way out.
+    let stops = (0..all.len())
+        .filter(|index| all[*index].show_row && depth(&all[*index]).is_some())
+        .collect::<Vec<_>>();
+    if stops.is_empty() {
+        return none;
+    }
+    let selected = |row: &SidebarRow| {
+        if selected_search >= 0 {
+            row.kind == SidebarRowKind::SavedSearch && row.label.id == selected_search
+        } else {
+            !selected_scope.is_empty() && scope(row) == selected_scope
+        }
+    };
+    let here = stops.iter().position(|index| all[*index].key == current);
+    let open_row = || stops.iter().position(|index| selected(&all[*index]));
+    let start = match movement.as_str() {
+        // A favorite and its folder are both the open mailbox.
+        "open" => here
+            .filter(|stop| selected(&all[stops[*stop]]))
+            .or_else(open_row)
+            .or(here),
+        _ => here.or_else(open_row),
+    };
+    let mut turns = false;
+    let stop = match (movement.as_str(), start) {
+        ("last", _) => stops.len() - 1,
+        ("first", _) | (_, None) => 0,
+        ("next", Some(stop)) => (stop + 1).min(stops.len() - 1),
+        ("previous", Some(0)) => return none,
+        ("previous", Some(stop)) => stop - 1,
+        ("in", Some(stop)) => match open(&all[stops[stop]]) {
+            Some(false) => {
+                turns = true;
+                stop
+            }
+            Some(true) => stops
+                .get(stop + 1)
+                .filter(|next| depth(&all[**next]) > depth(&all[stops[stop]]))
+                .map_or(stop, |_| stop + 1),
+            None => stop,
+        },
+        ("out", Some(stop)) => {
+            if open(&all[stops[stop]]) == Some(true) {
+                turns = true;
+                stop
+            } else {
+                let own = depth(&all[stops[stop]]);
+                // The label over a group ends the search: the rows below it
+                // are in nothing.
+                (0..stops[stop])
+                    .rev()
+                    .map_while(|index| depth(&all[index]).map(|depth| (index, depth)))
+                    .find(|(index, depth)| Some(*depth) < own && all[*index].show_row)
+                    .and_then(|(index, _)| stops.iter().position(|stop| *stop == index))
+                    .unwrap_or(stop)
+            }
+        }
+        (_, Some(stop)) => stop,
+    };
+    let row = &all[stops[stop]];
+    let open = open(row);
+    SidebarTarget {
+        key: row.key.clone(),
+        index: stops[stop] as i32,
+        scope: scope(row),
+        turns: turns || movement == "current" && open.is_some(),
+        open: open.unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MailLabelRow, MailboxRow};
+    use SidebarRowKind as Kind;
+
+    fn row(kind: Kind, key: &str) -> SidebarRow {
+        SidebarRow {
+            key: key.into(),
+            kind,
+            show_row: true,
+            open: true,
+            ..Default::default()
+        }
+    }
+
+    fn step(rows: &[SidebarRow], from: &str, movement: &str) -> SidebarTarget {
+        let rows = ModelRc::new(slint::VecModel::from(rows.to_vec()));
+        target(
+            rows,
+            from.into(),
+            movement.into(),
+            "AccountLabel:3".into(),
+            -1,
+        )
+    }
+
+    fn label(id: i32, depth: i32) -> SidebarRow {
+        SidebarRow {
+            label: MailLabelRow {
+                id,
+                depth,
+                ..Default::default()
+            },
+            ..row(Kind::AccountLabel, &format!("label:{id}"))
+        }
+    }
+
+    #[test]
+    fn left_goes_to_the_row_a_label_is_in_and_no_further_than_its_group() {
+        let rows = [
+            row(Kind::UnifiedSection, "section"),
+            row(Kind::AccountsHeading, "accounts"),
+            row(Kind::Snoozed, "snoozed"),
+            row(Kind::Account, "account"),
+            row(Kind::AccountLabelsSection, "labels"),
+            label(1, 0),
+            label(2, 1),
+            label(3, 1),
+        ];
+        let mut rows = rows.to_vec();
+        for (from, to) in [
+            ("label:3", "label:1"),
+            ("label:1", "labels"),
+            ("snoozed", "snoozed"),
+        ] {
+            assert_eq!(step(&rows, from, "out").key, to, "from {from}");
+        }
+        assert!(step(&rows, "labels", "out").turns);
+        rows[4].open = false;
+        assert_eq!(step(&rows, "labels", "out").key, "account");
+        assert!(step(&rows, "labels", "in").turns);
+        // A row on its way out is passed by, also as the start.
+        rows[6].show_row = false;
+        assert_eq!(step(&rows, "label:1", "next").key, "label:3");
+        assert_eq!(step(&rows, "label:2", "current").key, "label:3");
+        assert_eq!(step(&rows, "section", "previous").index, -1);
+        assert_eq!(step(&[], "", "next").index, -1);
+    }
+
+    #[test]
+    fn a_folder_that_holds_only_folders_opens_no_mailbox() {
+        let mut row = row(Kind::Folder, "folder");
+        row.mailbox = MailboxRow {
+            scope: "Folder:1".into(),
+            has_children: true,
+            ..Default::default()
+        };
+        let target = step(&[row], "folder", "current");
+        assert!(target.turns && target.scope.is_empty());
+    }
+}

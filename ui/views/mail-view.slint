@@ -268,12 +268,35 @@ export component MailView inherits FocusScope {
         }
     }
 
-    function switch-pane() {
+    // The folders have the keyboard. A drawer's rows don't count.
+    private property <bool> folders-focused: false;
+    private property <int> folders-asked: 0;
+    private property <bool> folders-shown: !root.compact && !root.mail_sidebar_collapsed && root.sidebar_rows.length > 0;
+    // They go away with the sidebar.
+    changed mail_sidebar_collapsed => {
+        if root.mail_sidebar_collapsed && root.folders-focused {
+            root.folders-focused = false;
+            root.focus-list(true);
+        }
+    }
+
+    // The folders opened a mailbox from the keyboard, which goes on in its list.
+    function show-list() {
+        if root.single-pane { root.compact-page = "list"; }
+        root.focus-list(true);
+    }
+
+    // Goes round the list, the message and the folders, those of them that
+    // show. From anywhere else it goes to the list.
+    function switch-pane(back: bool) {
+        let message = !root.single-pane && root.has_selected;
         if root.single-pane && root.compact-page == "message" {
             root.compact-page = "list";
             root.close_preview();
-        } else if !root.single-pane && list-pane.keyboard-focused {
+        } else if message && (back ? root.folders-focused || (list-pane.keyboard-focused && !root.folders-shown) : list-pane.keyboard-focused) {
             root.focus-reader();
+        } else if root.folders-shown && (list-pane.keyboard-focused || (!back && message && reading-pane.content-focused)) {
+            root.folders-asked += 1;
         } else {
             root.focus-list(true);
         }
@@ -312,7 +335,12 @@ export component MailView inherits FocusScope {
     for shortcut in Shortcuts.switch-pane : KeyBinding {
         keys: shortcut.keys;
         enabled: Shortcuts.on(shortcut);
-        activated => { root.switch-pane(); }
+        activated => { root.switch-pane(false); }
+    }
+    for shortcut in Shortcuts.switch-pane-back : KeyBinding {
+        keys: shortcut.keys;
+        enabled: Shortcuts.on(shortcut);
+        activated => { root.switch-pane(true); }
     }
     for shortcut in Shortcuts.check-mail : KeyBinding {
         keys: shortcut.keys;
@@ -396,7 +424,10 @@ export component MailView inherits FocusScope {
         if MovePickerUi.return-to == "reader" { root.focus-reader(); }
         else { root.focus-list(false); }
     }
-    changed compact => { root.follow-layout(); }
+    changed compact => {
+        root.folders-focused = false;
+        root.follow-layout();
+    }
 
         Rectangle {
             visible: root.active_view == "mail";
@@ -436,6 +467,9 @@ export component MailView inherits FocusScope {
                 filter-query <=> root.folder_filter_query;
                 monochrome-icons: root.monochrome_sidebar_icons;
                 collapsed <=> root.mail_sidebar_collapsed;
+                rows-focused <=> root.folders-focused;
+                focus-asked: root.folders-asked;
+                opened-by-keyboard => { root.show-list(); }
                 background-color: root.sidebar-bg;
                 hover-background: root.muted-control-bg;
                 selection-background: root.accent-soft;
@@ -702,6 +736,7 @@ export component MailView inherits FocusScope {
                 filter-query <=> root.folder_filter_query;
                 monochrome-icons: root.monochrome_sidebar_icons;
                 collapsed: false;
+                opened-by-keyboard => { root.show-list(); }
                 background-color: root.sidebar-bg;
                 hover-background: root.muted-control-bg;
                 selection-background: root.accent-soft;

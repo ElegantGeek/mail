@@ -1599,6 +1599,10 @@ export component MailReadingPane inherits FocusScope {
         else { email-focus.focus(); }
     }
 
+    // The message itself has the keyboard, not a button around it.
+    out property <bool> content-focused: source-editor.has-focus || plain-text-editor.has-focus
+        || reader-focus.has-focus || email-focus.has-focus;
+
     // Moves the focus to the message for a control that goes away. As a
     // moved focus shows where the control's did, reader mode's ring shows
     // only after a press from the keyboard. The message itself shows no

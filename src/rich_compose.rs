@@ -80,6 +80,25 @@ pub(crate) struct WebPicture {
     height: Option<u32>,
 }
 
+/// The file a `data:` URI holds in base64, which may be broken into lines, as browsers read it.
+pub(crate) fn data_uri_file(uri: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let (start, encoded) = uri.split_once(',')?;
+    let start = start.to_ascii_lowercase();
+    if !start.starts_with("data:") || !start.ends_with(";base64") {
+        return None;
+    }
+    let mut encoded = std::borrow::Cow::from(encoded);
+    if encoded.bytes().any(|byte| byte.is_ascii_whitespace()) {
+        encoded
+            .to_mut()
+            .retain(|character| !character.is_ascii_whitespace());
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded.as_bytes())
+        .ok()
+}
+
 impl InlineImage {
     /// The image a PNG, JPEG, GIF or WebP file holds, or `None` for anything else.
     pub(crate) fn from_file_bytes(data: Vec<u8>, alt: &str) -> Option<Self> {
@@ -165,12 +184,7 @@ impl InlineImage {
 
     /// The image a `data:` URI holds, as the composer writes them.
     pub(crate) fn from_data_uri(uri: &str, alt: &str) -> Option<Self> {
-        use base64::Engine;
-        let (_, encoded) = uri.strip_prefix("data:")?.split_once(";base64,")?;
-        let data = base64::engine::general_purpose::STANDARD
-            .decode(encoded.trim())
-            .ok()?;
-        Self::from_file_bytes(data, alt)
+        Self::from_file_bytes(data_uri_file(uri)?, alt)
     }
 
     /// Its size as shown, in CSS pixels.
@@ -321,7 +335,7 @@ impl LayoutBlock {
             .zip(document(other))
             .is_some_and(|(own, other)| {
                 let end = own.text.trim_end().len();
-                own.reads_as_before(end, &other)
+                own.reads_as_before(end, &other, false)
                     .is_some_and(|start| own.text[..start].trim().is_empty())
             })
     }
@@ -1568,6 +1582,18 @@ impl RichComposeDocument {
         if text.is_empty() {
             return None;
         }
+        // Words without a line of their own take the format of the one they go into, as what is
+        // typed there does, but for what they bring themselves.
+        if !text.contains('\n') && line_prefix_len(&text) == 0 {
+            let paragraph = self.paragraph_style(start);
+            let heading = self.active_marks().heading;
+            for run in &mut runs {
+                run.style.paragraph = run.style.paragraph.or(paragraph);
+                if run.style.heading == 0 {
+                    run.style.heading = heading;
+                }
+            }
+        }
         let caret = start + text.len();
         Some(self.replace_runs(start..end, &text, &runs, empty_paragraph, caret))
     }
@@ -1707,10 +1733,12 @@ impl RichComposeDocument {
             forms.push(form);
         }
         let end = self.text.get(..end)?.trim_end().len();
+        // Versions differ in how they part the text of a table's cells.
+        let by_words = html.contains("<table");
         forms
             .iter()
             .filter_map(|form| {
-                let start = self.reads_as_before(end, form)?;
+                let start = self.reads_as_before(end, form, by_words)?;
                 self.signature_opening(start, has_separator_line(&form.text))
             })
             .min()
@@ -1719,9 +1747,10 @@ impl RichComposeDocument {
 
     /// Where the text before `end` starts to read as the whole of `other`: the same words with
     /// the same links, pictures and layout blocks, however they are formatted. The spaces that
-    /// end a line don't count, as mail on its way loses them, nor what kind a space is.
-    fn reads_as_before(&self, end: usize, other: &Self) -> Option<usize> {
-        let blank = |character: char| character != '\n' && character.is_whitespace();
+    /// end a line don't count, as mail on its way loses them, nor what kind a space is, and
+    /// `by_words` no other white space either.
+    fn reads_as_before(&self, end: usize, other: &Self, by_words: bool) -> Option<usize> {
+        let blank = |character: char| (by_words || character != '\n') && character.is_whitespace();
         let read = other.text.trim();
         let before = other.text.len() - other.text.trim_start().len();
         let mut own = self.text[..end].char_indices().rev().peekable();
@@ -1746,7 +1775,7 @@ impl RichComposeDocument {
                 return None;
             }
             start = at;
-            line_end = expected == '\n';
+            line_end = expected == '\n' || by_words && blank(expected);
         }
     }
 
@@ -1754,15 +1783,16 @@ impl RichComposeDocument {
     /// unless it `has_line` of its own, and at the blank line above. `None` when it isn't set
     /// off from the text above it, as only a signature the composer put in is.
     fn signature_opening(&self, start: usize, has_line: bool) -> Option<usize> {
-        let above = &self.text[..start];
+        // The first cells of its table can be empty, and its first rows.
+        let above = self.text[..start].trim_end_matches([' ', '\t']);
         if !above.is_empty() && !above.ends_with('\n') {
             return None;
         }
         let line = above
             .strip_suffix('\n')
-            .map(|above| above.rfind('\n').map_or(0, |at| at + 1))
+            .map(|above| above.trim_end().rfind('\n').map_or(0, |at| at + 1))
             .filter(|line| !has_line && above[*line..].trim_end() == "--");
-        let above = &above[..line.unwrap_or(start)];
+        let above = &above[..line.unwrap_or(above.len())];
         let written = above.trim_end().len();
         let mut breaks = above[written..]
             .rmatch_indices('\n')
@@ -1957,7 +1987,25 @@ impl RichComposeDocument {
                 .collect(),
             ..Self::default()
         };
-        let html = part.body_html()?;
+        // As in web engines, words from one line are only words, and not a line of their own,
+        // unless they are all of a line with a format of its own.
+        let line_start = paragraph::start(&self.text, start);
+        let starts_line = start <= line_start + line_prefix_len(&self.text[line_start..]);
+        let ends_line = end == self.text.len() || self.text[end..].starts_with('\n');
+        let in_heading = part.paragraph_heading(0) > 0;
+        let has_format = part.paragraph_style(0) != ParagraphStyle::default() || in_heading;
+        let is_words = !part.text.contains('\n')
+            && !part.text.trim().is_empty()
+            && line_prefix_len(&part.text) == 0
+            && !(starts_line && ends_line && has_format);
+        let html = if is_words {
+            let mut html = String::new();
+            let all = 0..part.text.len();
+            append_inline_html(&mut html, &part.text, &part.styles, all, in_heading);
+            html
+        } else {
+            part.body_html()?
+        };
         // Other apps read pictures as their alt text, and layout blocks as their text.
         let text = objects_as_text(&part.text, &part.styles, false);
         Some((
@@ -2530,11 +2578,11 @@ impl RichComposeDocument {
         &self.base
     }
 
-    /// Reopens HTML that another mail app wrote, for a message edited as new, with the
-    /// formatting and images pasting keeps. Returns `None`, leaving the document untouched,
-    /// when it holds no text.
+    /// Reopens HTML that another app wrote, for a message edited as new or the description
+    /// of an event, with the formatting and images pasting keeps. Returns `None`, leaving the
+    /// document untouched, when it holds no text.
     pub fn load_foreign_html(&mut self, html: &str) -> Option<ComposeSelection> {
-        let (text, styles) = crate::compose_paste::styled_text(html, &self.base)
+        let (text, styles) = crate::compose_paste::message_text(html, &self.base)
             .filter(|(text, _)| !text.trim().is_empty())?;
         Some(self.reopen(text, styles, None))
     }
@@ -2793,20 +2841,29 @@ impl RichComposeDocument {
         if let Some((old, replaced)) = before {
             let style = |at| paragraph_style_at(&old.text, &old.styles, old.empty_paragraph, at);
             let first = style(replaced.start);
-            // The settings of the text after the edit, if its line has any.
-            let kept = if whole_line {
-                style(replaced.end)
-            } else {
-                first
-            };
             if !range.is_empty() {
+                // The text after the edit keeps the settings it had, unless it goes on with text
+                // above the edit rather than only a marker.
+                let line = paragraph::start(&self.text, range.end);
+                let above = self.text.get(line..range.start).unwrap_or_default();
+                let kept = if line_prefix_len(above) == above.len() {
+                    replaced.end
+                } else {
+                    replaced.start
+                };
+                let heading = style_at_runs(&old.styles, kept).map_or(0, |run| run.heading);
                 let more = old.text[replaced.end..].starts_with(|c| !paragraph::is_break(c));
                 // A line with nothing in it yet lends its settings to what goes in.
                 let lends = whole_line && !more && replaced.is_empty();
-                insertion = Some((first, more.then_some(kept), lends));
+                insertion = Some((first, more.then(|| (style(kept), heading)), lends));
             } else if replaced.start < old.text.len() {
                 let joins = old.text[replaced.start..].starts_with(paragraph::is_break);
-                deletion = Some((if joins { kept } else { first }, joins));
+                let kept = if joins && whole_line {
+                    style(replaced.end)
+                } else {
+                    first
+                };
+                deletion = Some((kept, joins));
             }
         }
         let starts_line = self.text[range.start..].starts_with(paragraph::is_break);
@@ -2826,9 +2883,15 @@ impl RichComposeDocument {
             let own = self
                 .paragraph_content_style(from)
                 .map_or_else(|| self.paragraph_style(from), |style| style.paragraph);
+            let mut heading = self.paragraph_heading(from);
             let paragraph = match (joined, insertion) {
                 (Some(style), _) => style,
-                (None, Some((_, Some(rest), _))) if start + line.end >= range.end => rest,
+                (None, Some((_, Some((rest, level)), _))) if start + line.end >= range.end => {
+                    if !is_list_line(self.line_at(from)) {
+                        heading = level;
+                    }
+                    rest
+                }
                 (None, Some((first, _, lends)))
                     if (lends && !starts_line) || (whole_line && starts_line && from == start) =>
                 {
@@ -2837,7 +2900,6 @@ impl RichComposeDocument {
                 _ => own,
             };
             let first = self.styles.partition_point(|run| run.range.end <= from);
-            let heading = self.paragraph_heading(from);
             if self.styles[first..]
                 .iter()
                 .take_while(|run| run.range.start < end)
@@ -5394,9 +5456,13 @@ fn matches_draft_text(expected: &str, imported: &str, whole: bool) -> bool {
 /// quotes, so it isn't the text its HTML imports as. When it is what sending
 /// writes from that HTML, word for word, the two hold the same message, and
 /// the HTML reopens as it is. The same differences match as in
-/// [`saved_styles`].
+/// [`saved_styles`], and with a layout block any in white space: versions
+/// differ in how they part the text of its cells.
 fn sent_document(body: &ImportedBody, text: &str, whole: bool) -> Option<usize> {
     let sent = with_plain_text_quotes(&plain_text_of(&body.text, &body.styles, true, 0).0);
+    if body.styles.iter().any(|run| run.style.layout().is_some()) {
+        return after_words(text, &sent, whole);
+    }
     [Indents::Kept, Indents::Spaced]
         .into_iter()
         .find_map(|indents| {
@@ -5409,6 +5475,25 @@ fn sent_document(body: &ImportedBody, text: &str, whole: bool) -> Option<usize> 
             }
             Some(offsets[expected_from[sent_kept.len()]])
         })
+}
+
+/// Where `text` goes on after `words`, whatever white space is between them:
+/// at its end, or before a line break when `whole` is false. It may lack the
+/// marks of a quote's blank lines.
+fn after_words(text: &str, words: &str, whole: bool) -> Option<usize> {
+    let mut rest = text;
+    for word in words.split_whitespace() {
+        let next = rest.trim_start();
+        let (next, after) = next.split_at(next.find(char::is_whitespace).unwrap_or(next.len()));
+        if next == word {
+            rest = after;
+        } else if word != ">" {
+            return None;
+        }
+    }
+    rest = rest.trim_start_matches([' ', '\t']);
+    let ends = rest.trim().is_empty() || !whole && rest.starts_with(['\r', '\n']);
+    ends.then(|| text.len() - rest.len())
 }
 
 /// How [`text_as_html_reads_it`] reads the tabs a line starts with.
@@ -8431,17 +8516,187 @@ mod tests {
         assert_eq!(pasted.text(), text);
         assert_eq!(pasted.styles, document.styles);
 
-        // Part of a line copies as just that part.
-        let (start, end) = at("huge words");
-        document.update_selection(start, end);
-        let (html, plain) = document.selection_html().unwrap();
-        assert_eq!(plain, "huge words");
-        assert_eq!(
-            html,
-            "<!--flectar-mail-composer--><div><span style=\"color:#cc0000;font-size:xx-large\">huge words</span></div>"
-        );
+        // Part of a line copies as just that part, without what the line is.
+        for (part, expected) in [
+            (
+                "huge words",
+                r#"<span style="color:#cc0000;font-size:xx-large">huge words</span>"#,
+            ),
+            (
+                "Title",
+                r#"<div align="center" style="text-align:center">Title</div>"#,
+            ),
+            ("itl", "itl"),
+            ("End", "End"),
+            ("ite", "<strong>ite</strong>"),
+        ] {
+            let (start, end) = at(part);
+            document.update_selection(start, end);
+            let (html, plain) = document.selection_html().unwrap();
+            assert_eq!(plain, part);
+            assert_eq!(html, format!("{COPIED_MARK}{expected}"));
+
+            let mut pasted = RichComposeDocument::default();
+            pasted.load("Dear Ada", 5, 5);
+            pasted.paste_html(&html, PastedLayout::Merge).unwrap();
+            assert_eq!(pasted.text(), format!("Dear {part}Ada"));
+        }
         document.update_selection(3, 3);
         assert!(document.selection_html().is_none());
+    }
+
+    #[test]
+    fn pasted_words_take_the_format_of_their_line() {
+        let text = "One two\n• One two\n\t3. One two\n│ One two\nOne two";
+        let lines = ["One", "• One", "3. One", "│ One"];
+        for format in ["align:center", "direction:rtl", "heading:2"] {
+            let mut document = RichComposeDocument::default();
+            document.load(text, 0, 0);
+            document.format(format, text, 0, text.len() as i32);
+            let before = document.styles.clone();
+            for line in lines {
+                let start = text.find(line).unwrap() + line.len() - "One".len();
+                let at = |part: Range<usize>| {
+                    let (from, to) = (start + part.start, start + part.end);
+                    (from as i32, to as i32)
+                };
+                // All of the line's words over themselves, and a part of them over that part.
+                for part in [0..7, 0..3, 4..7] {
+                    let (from, to) = at(part);
+                    document.update_selection(from, to);
+                    let (html, _) = document.selection_html().unwrap();
+                    document.paste_html(&html, PastedLayout::Merge).unwrap();
+                    assert_eq!(document.text(), text);
+                    assert_eq!(document.styles, before, "{line}, {format}");
+                }
+                // Words from elsewhere, and from a line without a format, over all of them.
+                let copied = format!("{COPIED_MARK}<div>One two</div>");
+                for html in ["<b>One</b> two", &copied] {
+                    let (from, to) = at(0..7);
+                    document.update_selection(from, to);
+                    document.paste_html(html, PastedLayout::Merge).unwrap();
+                    assert_eq!(document.text(), text);
+                    let style = |styles: &[ComposeStyleRun]| {
+                        let run = styles.iter().find(|run| run.range.contains(&start));
+                        run.map(|run| (run.style.paragraph, run.style.heading))
+                    };
+                    assert_eq!(style(&document.styles), style(&before), "{line}, {format}");
+                    document.history("undo").unwrap();
+                }
+            }
+        }
+        // Words with a format of their own keep that, and take the rest.
+        let mut document = RichComposeDocument::default();
+        document.load("Title", 0, 0);
+        document.format("align:center", "Title", 0, 5);
+        document.format("heading:2", "Title", 0, 5);
+        for (html, align, direction) in [
+            (
+                "<p dir=\"ltr\">Title</p>",
+                Alignment::Center,
+                ParagraphDirection::Ltr,
+            ),
+            (
+                "<p style=\"text-align:right\">Title</p>",
+                Alignment::Right,
+                ParagraphDirection::Auto,
+            ),
+        ] {
+            document.update_selection(0, 5);
+            document.paste_html(html, PastedLayout::Merge).unwrap();
+            let expected = ParagraphStyle { direction, align };
+            assert_eq!(document.paragraph_style(0), expected, "{html}");
+            assert_eq!(document.paragraph_heading(0), 2, "{html}");
+            document.history("undo").unwrap();
+        }
+    }
+
+    #[test]
+    fn text_after_a_change_keeps_its_format() {
+        let title = (2, Alignment::Center);
+        let body = (0, Alignment::Auto);
+        let after = |range: Range<i32>, change: &dyn Fn(&mut RichComposeDocument)| {
+            let text = "Title\nBody line";
+            let mut document = RichComposeDocument::default();
+            document.load(text, 0, 0);
+            document.format("heading:2", text, 0, 5);
+            document.format("align:center", text, 0, 5);
+            document.update_selection(range.start, range.start);
+            document.update_selection(range.start, range.end);
+            change(&mut document);
+            let mut lines = Vec::new();
+            let mut start = 0;
+            for line in document.text().split('\n') {
+                let align = document.paragraph_style(start).align;
+                lines.push((line.to_owned(), (document.paragraph_heading(start), align)));
+                start += line.len() + 1;
+            }
+            lines
+        };
+        let line = |text: &str, format| (text.to_owned(), format);
+        let heading = format!("{COPIED_MARK}<h1 style=\"margin:0\">T</h1>");
+        for (range, html, first) in [
+            (
+                0..0,
+                "<p dir=\"ltr\">New</p>",
+                vec![line("NewTitle", title)],
+            ),
+            (0..1, &heading, vec![line("Title", title)]),
+            (
+                0..0,
+                "<div>One</div><div>Two</div>",
+                vec![line("One", body), line("TwoTitle", title)],
+            ),
+            (
+                2..2,
+                "<div>One</div><div>Two</div>",
+                vec![line("TiOne", title), line("Twotle", title)],
+            ),
+        ] {
+            let lines = after(range, &|document| {
+                document.paste_html(html, PastedLayout::Merge).unwrap();
+            });
+            let expected = [first, vec![line("Body line", body)]].concat();
+            assert_eq!(lines, expected, "{html}");
+        }
+        // None of the first line is left, so it is the one below, and else the first.
+        for (range, expected) in [
+            (0..11, line("Newline", body)),
+            (1..11, line("TNewline", title)),
+        ] {
+            let pasted = after(range.clone(), &|document| {
+                document.paste_html("New", PastedLayout::Merge).unwrap();
+            });
+            let typed = after(range, &|document| {
+                document.insert_text("New");
+            });
+            assert_eq!([pasted, typed], [[expected.clone()], [expected]]);
+        }
+        // Behind a line break it is always the one below.
+        for (start, first) in [
+            (0, line("", title)),
+            (1, line("T", title)),
+            (5, line("Title", title)),
+        ] {
+            let broken = after(start..11, &|document| {
+                document.insert_text("\n");
+            });
+            assert_eq!(broken, [first, line("line", body)]);
+        }
+        let two = "<div>One</div><div>Two</div>";
+        let pasted = after(1..11, &|document| {
+            document.paste_html(two, PastedLayout::Merge).unwrap();
+        });
+        assert_eq!(pasted, [line("TOne", title), line("Twoline", body)]);
+        // A quote's marker isn't text of its line.
+        let text = "│ Title\nBody line";
+        let mut document = RichComposeDocument::default();
+        document.load(text, 0, 0);
+        document.format("heading:2", text, 0, 5);
+        document.update_selection(4, 15);
+        document.paste_html("New", PastedLayout::Merge).unwrap();
+        assert_eq!(document.text(), "│ Newline");
+        assert_eq!(document.paragraph_heading(0), 0);
     }
 
     /// A PNG `width` by `height` in one color, as a pasted screenshot might be.
@@ -9018,6 +9273,39 @@ mod tests {
         assert_eq!(untouched.text(), "Kept");
     }
 
+    /// A few photos are over what a paste may take, and text of that size still is (#1788).
+    #[test]
+    fn a_message_edited_as_new_keeps_photos_larger_than_a_paste() {
+        use base64::Engine;
+        let mut photo = png(40, 20);
+        photo.resize(crate::compose_paste::MAX_HTML_BYTES / 2, 0);
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&photo);
+        let photo_html = format!("<div><img src=\"data:image/png;base64,{encoded}\"></div>");
+        let html = format!("<p>Hi <b>Jamie</b></p>{photo_html}{photo_html}<p>Bye</p>");
+        assert!(html.len() > crate::compose_paste::MAX_HTML_BYTES);
+
+        let mut document = RichComposeDocument::default();
+        document.load_foreign_html(&html).unwrap();
+        assert_eq!(document.images().count(), 2);
+        assert!(document.images().all(|image| *image.data == *photo));
+        let jamie = document.text().find("Jamie").unwrap();
+        assert_eq!(document.style_at(jamie).unwrap().marks, BOLD);
+        assert!(crate::compose_paste::styled_text(&html, &document.base).is_none());
+
+        // However its address is written.
+        let mut lines = encoded.clone();
+        lines.insert_str(encoded.len() / 2, "\r\n ");
+        let html = html
+            .replace("data:image/png", "Data:IMAGE/PNG")
+            .replace(&encoded, &lines);
+        document.load_foreign_html(&html).unwrap();
+        assert_eq!(document.images().count(), 2);
+        assert!(document.images().all(|image| *image.data == *photo));
+
+        let long = "<b>Long</b> ".repeat(crate::compose_paste::MAX_HTML_BYTES / 12 + 1);
+        assert!(document.load_foreign_html(&long).is_none());
+    }
+
     #[test]
     fn signatures_go_in_with_their_formatting_and_swap_in_place() {
         use base64::Engine;
@@ -9409,6 +9697,72 @@ mod tests {
                 .load_html(&html, &changed)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_draft_reopens_where_another_version_read_its_layout_block_otherwise() {
+        for (signature, read) in [
+            (
+                "<table><tr><td><b>Ana</b></td><td><p>List</p><p>moderator</p></td></tr></table>",
+                "Ana\n\nList\n\nmoderator",
+            ),
+            (
+                "<table><tr><td>Logo</td><td><div>Ada</div><div>Sales</div></td></tr></table>",
+                "Logo\nAda\nSales",
+            ),
+            (
+                "<table><tr><td>Ada</td><td><blockquote>one<br><br>two</blockquote></td></tr></table>",
+                "Ada\n> one\n\n> two",
+            ),
+        ] {
+            let mut message = RichComposeDocument::default();
+            message.load("Thanks", 6, 6);
+            message.replace_signature(None, 6, Some(signature), false, true);
+            assert!(message.layouts().next().is_some());
+            let html = message.body_html().unwrap();
+            let saved = format!("Thanks\n\n-- \n{read}");
+            assert_ne!(message.plain_text(), saved);
+            let reopen = |text: &str| RichComposeDocument::default().load_html(&html, text);
+            assert!(reopen(&saved).is_some(), "{signature}");
+            assert!(reopen(&saved.replace("Thanks", "Cheers")).is_none());
+            assert!(reopen(&saved.replace(char::is_whitespace, "")).is_none());
+
+            let reply = format!("{saved}\n\nBob wrote:\n> Hi");
+            assert!(reopen(&reply).is_none());
+            let mut start = RichComposeDocument::default();
+            assert_eq!(start.load_html_start(&html, &reply), Some(saved.len()));
+        }
+    }
+
+    #[test]
+    fn a_plain_draft_holds_the_signature_that_another_version_read_otherwise() {
+        let signature =
+            "<table><tr><td>Logo</td><td><div>Ada</div><div>Sales</div></td></tr></table>";
+        let mut draft = RichComposeDocument::default();
+        // Its first cell can be empty, as without a logo from the web.
+        let corner =
+            "<table><tr><td></td><td>Ada</td></tr><tr><td>Tel</td><td>123</td></tr></table>";
+        for (read, signature) in [
+            ("Logo\tAda\nSales", signature),
+            ("Logo\nAda\nSales", signature),
+            ("Logo\n\nAda\n\nSales", signature),
+            ("\tAda\nTel\t123", corner),
+            ("Ada\nTel\t123", corner),
+            // So can its first row, and either held a space.
+            (" \tAda\nTel\t123", corner),
+            ("\nAda\nTel\t123", corner),
+            (" \t \n\n \tAda\nTel\t123", corner),
+        ] {
+            let saved = format!("Thanks\n\n-- \n{read}");
+            draft.load(&saved, 0, 0);
+            let found = draft.signature_before(saved.len(), signature);
+            assert_eq!(found, Some("Thanks".len()..saved.len()), "{read:?}");
+        }
+        for other in ["Logo\nEve\nSales", "LogoAda\nSales", "Ada\nSales"] {
+            let saved = format!("Thanks\n\n-- \n{other}");
+            draft.load(&saved, 0, 0);
+            assert_eq!(draft.signature_before(saved.len(), signature), None);
+        }
     }
 
     #[test]

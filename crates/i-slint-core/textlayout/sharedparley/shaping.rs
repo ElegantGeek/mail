@@ -40,6 +40,8 @@ pub(super) struct Brush {
     pub(super) override_fill_color: Option<Color>,
     pub(super) stroke: Option<TextStrokeStyle>,
     pub(super) link_color: Option<Color>,
+    /// See [`optical_size`].
+    pub(super) optical_size: Option<f32>,
 }
 
 pub(super) struct LayoutWithoutLineBreaksBuilder {
@@ -92,6 +94,7 @@ impl LayoutWithoutLineBreaksBuilder {
             .font_request
             .as_ref()
             .and_then(|fr| line_height_ratio(font_ctx, fr, self.line_height_factor));
+        let optical_size = self.optical_size(font_ctx);
 
         let mut builder =
             layout_ctx.ranged_builder(&mut font_ctx.inner, text, self.scale_factor.get(), false);
@@ -143,6 +146,12 @@ impl LayoutWithoutLineBreaksBuilder {
             }));
         }
         builder.push_default(parley::StyleProperty::FontSize(self.pixel_size.get()));
+        if let Some(value) = optical_size {
+            let tag = parley::setting::Tag::from_bytes(OPTICAL_SIZE.to_be_bytes());
+            builder.push_default(parley::style::FontVariations::from(&[
+                parley::style::FontVariation { tag, value },
+            ]));
+        }
         builder.push_default(parley::StyleProperty::WordBreak(match self.text_wrap {
             TextWrap::NoWrap => parley::style::WordBreak::KeepAll,
             TextWrap::WordWrap => parley::style::WordBreak::Normal,
@@ -170,9 +179,14 @@ impl LayoutWithoutLineBreaksBuilder {
             override_fill_color: None,
             stroke: self.stroke,
             link_color: None,
+            optical_size,
         }));
 
         builder
+    }
+
+    fn optical_size(&self, font_ctx: &mut FontContext) -> Option<f32> {
+        optical_size(font_ctx, self.font_request.as_ref()?, self.pixel_size)
     }
 
     /// Note that the selection is deliberately absent here: it is a rendering concern, not a
@@ -189,6 +203,7 @@ impl LayoutWithoutLineBreaksBuilder {
         use i_slint_common::styled_text::Style;
 
         LAYOUT_CONTEXT.with_borrow_mut(|layout_ctx| {
+            let optical_size = self.optical_size(font_context);
             let mut builder = self.ranged_builder(layout_ctx, font_context, text);
 
             // filter empty ranges otherwise parley will panic on assert
@@ -238,6 +253,7 @@ impl LayoutWithoutLineBreaksBuilder {
                                 override_fill_color: None,
                                 stroke: self.stroke,
                                 link_color,
+                                optical_size,
                             }),
                             span.range,
                         );
@@ -248,6 +264,7 @@ impl LayoutWithoutLineBreaksBuilder {
                                 override_fill_color: Some(crate::Color::from_argb_encoded(color)),
                                 stroke: self.stroke,
                                 link_color: None,
+                                optical_size,
                             }),
                             span.range,
                         );
@@ -296,6 +313,28 @@ pub(super) fn line_height_ratio(
 ) -> Option<f32> {
     let natural_ratio = font_ctx.query_font(font_request)?.natural_line_height_ratio?;
     Some(natural_ratio * line_height_factor.unwrap_or(1.0))
+}
+
+/// The value for the axis of [`OPTICAL_SIZE`], where a text is set in the interface font of
+/// Apple's systems or of Windows 11 and that has a design for each size.
+///
+/// As the size grows the letters of these fonts get finer and stand closer together, and Apple's
+/// table of tracking goes with that. Both systems pick the design by the size of the text, before
+/// any scaling. Other fonts are drawn as before.
+pub(super) fn optical_size(
+    font_ctx: &mut FontContext,
+    font_request: &FontRequest,
+    size: LogicalLength,
+) -> Option<f32> {
+    let units_per_pixel = match font_request.family.as_deref() {
+        // The system's font is the one that a text gets which names none.
+        None if cfg!(target_vendor = "apple") => 1.,
+        // DirectWrite counts in points, of which an inch has 72 where it has 96 pixels.
+        Some(family) if cfg!(windows) && family.starts_with("Segoe UI Variable") => 0.75,
+        _ => return None,
+    };
+    let (least, most) = font_ctx.query_font(font_request)?.optical_sizes?;
+    Some((size.get() * units_per_pixel).clamp(least, most))
 }
 
 /// Splits plain text into paragraph byte ranges at `'\n'`. The `'\n'` and any preceding `'\r'`

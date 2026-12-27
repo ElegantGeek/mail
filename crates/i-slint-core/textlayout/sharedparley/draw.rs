@@ -576,8 +576,14 @@ impl TextParagraph {
     ) {
         let run = glyph_run.run();
         let normalized_coords: &[i16] = bytemuck::cast_slice(run.normalized_coords());
-        let synthesis = run.synthesis();
         let brush = &glyph_run.style().brush;
+        // Skia otherwise picks a size of its own for fonts that have a design for each size. It
+        // would only load the others once more.
+        let optical_size = brush.optical_size.filter(|_| {
+            let font = run.font();
+            optical_sizes(font.data.data(), font.index).is_some()
+        });
+        let synthesis = with_optical_size(run.synthesis(), optical_size);
 
         let (fill_brush, stroke_style) = match override_fill_brush {
             // Selection wins over a `Style::Color` span and over a link color: text under the

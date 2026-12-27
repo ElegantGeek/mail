@@ -29,6 +29,23 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+/// The variation axis for the size that a design is made for.
+const OPTICAL_SIZE: skrifa::Tag = skrifa::Tag::new(b"opsz");
+
+/// The sizes in points that a font has a design for each of, from the least to the most.
+fn optical_sizes(data: &[u8], index: u32) -> Option<(f32, f32)> {
+    let axis = skrifa::FontRef::from_index(data, index).ok()?.axes().get_by_tag(OPTICAL_SIZE)?;
+    Some((axis.min_value(), axis.max_value()))
+}
+
+/// Adds what [`shaping::optical_size`] found to what else a font is asked for.
+fn with_optical_size(synthesis: fontique::Synthesis, size: Option<f32>) -> fontique::Synthesis {
+    match size {
+        Some(size) => synthesis.with_variation(OPTICAL_SIZE, size),
+        None => synthesis,
+    }
+}
+
 #[derive(derive_more::Deref, derive_more::DerefMut)]
 pub struct FontContext {
     #[deref]
@@ -54,6 +71,8 @@ pub struct ResolvedFont {
     pub font: fontique::QueryFont,
     /// `(ascent - descent + leading) / units_per_em`, or `None` without a valid `units_per_em`.
     pub natural_line_height_ratio: Option<f32>,
+    /// See [`optical_sizes`].
+    pub optical_sizes: Option<(f32, f32)>,
 }
 
 impl ResolvedFont {
@@ -66,7 +85,8 @@ impl ResolvedFont {
                 (units_per_em > 0.0)
                     .then(|| (metrics.ascent - metrics.descent + metrics.leading) / units_per_em)
             });
-        Self { font, natural_line_height_ratio }
+        let optical_sizes = optical_sizes(font.blob.data(), font.index);
+        Self { font, natural_line_height_ratio, optical_sizes }
     }
 }
 
@@ -685,6 +705,9 @@ pub fn char_size(
     line_height_factor: Option<f32>,
     ch: char,
 ) -> Option<LogicalSize> {
+    let pixel_size = font_request.pixel_size.unwrap_or(DEFAULT_FONT_SIZE);
+    let optical_size = shaping::optical_size(font_ctx, font_request, pixel_size);
+
     let font = &font_ctx.query_font(font_request)?.font;
 
     let char_map = font.charmap()?;
@@ -693,9 +716,8 @@ pub fn char_size(
 
     let glyph_index = char_map.map(ch)?;
 
-    let pixel_size = font_request.pixel_size.unwrap_or(DEFAULT_FONT_SIZE);
-
-    let location = face.axes().location(font.synthesis.variation_settings());
+    let synthesis = with_optical_size(font.synthesis, optical_size);
+    let location = face.axes().location(synthesis.variation_settings());
 
     let glyph_metrics = skrifa::metrics::GlyphMetrics::new(
         &face,
@@ -731,7 +753,9 @@ pub fn font_metrics(
     font_ctx: &mut FontContext,
     font_request: FontRequest,
 ) -> crate::items::FontMetrics {
-    let logical_pixel_size = font_request.pixel_size.unwrap_or(DEFAULT_FONT_SIZE).get();
+    let pixel_size = font_request.pixel_size.unwrap_or(DEFAULT_FONT_SIZE);
+    let logical_pixel_size = pixel_size.get();
+    let optical_size = shaping::optical_size(font_ctx, &font_request, pixel_size);
 
     let Some(font) = font_ctx.query_font(&font_request) else {
         return crate::items::FontMetrics::default();
@@ -739,7 +763,8 @@ pub fn font_metrics(
     let font = &font.font;
 
     let face = skrifa::FontRef::from_index(font.blob.data(), font.index).unwrap();
-    let location = face.axes().location(font.synthesis.variation_settings());
+    let synthesis = with_optical_size(font.synthesis, optical_size);
+    let location = face.axes().location(synthesis.variation_settings());
     let metrics = face.metrics(skrifa::instance::Size::unscaled(), &location);
 
     let units_per_em = metrics.units_per_em as f32;

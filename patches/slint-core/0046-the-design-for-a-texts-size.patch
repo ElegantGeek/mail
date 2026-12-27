@@ -1,0 +1,214 @@
+diff --git a/crates/i-slint-core/textlayout/sharedparley.rs b/crates/i-slint-core/textlayout/sharedparley.rs
+index 5cb8ba4824..042dfafd0f 100644
+--- a/crates/i-slint-core/textlayout/sharedparley.rs
++++ b/crates/i-slint-core/textlayout/sharedparley.rs
+@@ -29,6 +29,23 @@ use std::cell::RefCell;
+ use std::collections::{HashMap, HashSet};
+ use std::sync::Arc;
+ 
++/// The variation axis for the size that a design is made for.
++const OPTICAL_SIZE: skrifa::Tag = skrifa::Tag::new(b"opsz");
++
++/// The sizes in points that a font has a design for each of, from the least to the most.
++fn optical_sizes(data: &[u8], index: u32) -> Option<(f32, f32)> {
++    let axis = skrifa::FontRef::from_index(data, index).ok()?.axes().get_by_tag(OPTICAL_SIZE)?;
++    Some((axis.min_value(), axis.max_value()))
++}
++
++/// Adds what [`shaping::optical_size`] found to what else a font is asked for.
++fn with_optical_size(synthesis: fontique::Synthesis, size: Option<f32>) -> fontique::Synthesis {
++    match size {
++        Some(size) => synthesis.with_variation(OPTICAL_SIZE, size),
++        None => synthesis,
++    }
++}
++
+ #[derive(derive_more::Deref, derive_more::DerefMut)]
+ pub struct FontContext {
+     #[deref]
+@@ -54,6 +71,8 @@ pub struct ResolvedFont {
+     pub font: fontique::QueryFont,
+     /// `(ascent - descent + leading) / units_per_em`, or `None` without a valid `units_per_em`.
+     pub natural_line_height_ratio: Option<f32>,
++    /// See [`optical_sizes`].
++    pub optical_sizes: Option<(f32, f32)>,
+ }
+ 
+ impl ResolvedFont {
+@@ -66,7 +85,8 @@ impl ResolvedFont {
+                 (units_per_em > 0.0)
+                     .then(|| (metrics.ascent - metrics.descent + metrics.leading) / units_per_em)
+             });
+-        Self { font, natural_line_height_ratio }
++        let optical_sizes = optical_sizes(font.blob.data(), font.index);
++        Self { font, natural_line_height_ratio, optical_sizes }
+     }
+ }
+ 
+@@ -685,6 +705,9 @@ pub fn char_size(
+     line_height_factor: Option<f32>,
+     ch: char,
+ ) -> Option<LogicalSize> {
++    let pixel_size = font_request.pixel_size.unwrap_or(DEFAULT_FONT_SIZE);
++    let optical_size = shaping::optical_size(font_ctx, font_request, pixel_size);
++
+     let font = &font_ctx.query_font(font_request)?.font;
+ 
+     let char_map = font.charmap()?;
+@@ -693,9 +716,8 @@ pub fn char_size(
+ 
+     let glyph_index = char_map.map(ch)?;
+ 
+-    let pixel_size = font_request.pixel_size.unwrap_or(DEFAULT_FONT_SIZE);
+-
+-    let location = face.axes().location(font.synthesis.variation_settings());
++    let synthesis = with_optical_size(font.synthesis, optical_size);
++    let location = face.axes().location(synthesis.variation_settings());
+ 
+     let glyph_metrics = skrifa::metrics::GlyphMetrics::new(
+         &face,
+@@ -731,7 +753,9 @@ pub fn font_metrics(
+     font_ctx: &mut FontContext,
+     font_request: FontRequest,
+ ) -> crate::items::FontMetrics {
+-    let logical_pixel_size = font_request.pixel_size.unwrap_or(DEFAULT_FONT_SIZE).get();
++    let pixel_size = font_request.pixel_size.unwrap_or(DEFAULT_FONT_SIZE);
++    let logical_pixel_size = pixel_size.get();
++    let optical_size = shaping::optical_size(font_ctx, &font_request, pixel_size);
+ 
+     let Some(font) = font_ctx.query_font(&font_request) else {
+         return crate::items::FontMetrics::default();
+@@ -739,7 +763,8 @@ pub fn font_metrics(
+     let font = &font.font;
+ 
+     let face = skrifa::FontRef::from_index(font.blob.data(), font.index).unwrap();
+-    let location = face.axes().location(font.synthesis.variation_settings());
++    let synthesis = with_optical_size(font.synthesis, optical_size);
++    let location = face.axes().location(synthesis.variation_settings());
+     let metrics = face.metrics(skrifa::instance::Size::unscaled(), &location);
+ 
+     let units_per_em = metrics.units_per_em as f32;
+diff --git a/crates/i-slint-core/textlayout/sharedparley/draw.rs b/crates/i-slint-core/textlayout/sharedparley/draw.rs
+index 815d9f45e7..c6250eaca0 100644
+--- a/crates/i-slint-core/textlayout/sharedparley/draw.rs
++++ b/crates/i-slint-core/textlayout/sharedparley/draw.rs
+@@ -576,8 +576,14 @@ impl TextParagraph {
+     ) {
+         let run = glyph_run.run();
+         let normalized_coords: &[i16] = bytemuck::cast_slice(run.normalized_coords());
+-        let synthesis = run.synthesis();
+         let brush = &glyph_run.style().brush;
++        // Skia otherwise picks a size of its own for fonts that have a design for each size. It
++        // would only load the others once more.
++        let optical_size = brush.optical_size.filter(|_| {
++            let font = run.font();
++            optical_sizes(font.data.data(), font.index).is_some()
++        });
++        let synthesis = with_optical_size(run.synthesis(), optical_size);
+ 
+         let (fill_brush, stroke_style) = match override_fill_brush {
+             // Selection wins over a `Style::Color` span and over a link color: text under the
+diff --git a/crates/i-slint-core/textlayout/sharedparley/shaping.rs b/crates/i-slint-core/textlayout/sharedparley/shaping.rs
+index e4ea43cbd8..66ce2c357b 100644
+--- a/crates/i-slint-core/textlayout/sharedparley/shaping.rs
++++ b/crates/i-slint-core/textlayout/sharedparley/shaping.rs
+@@ -40,6 +40,8 @@ pub(super) struct Brush {
+     pub(super) override_fill_color: Option<Color>,
+     pub(super) stroke: Option<TextStrokeStyle>,
+     pub(super) link_color: Option<Color>,
++    /// See [`optical_size`].
++    pub(super) optical_size: Option<f32>,
+ }
+ 
+ pub(super) struct LayoutWithoutLineBreaksBuilder {
+@@ -92,6 +94,7 @@ impl LayoutWithoutLineBreaksBuilder {
+             .font_request
+             .as_ref()
+             .and_then(|fr| line_height_ratio(font_ctx, fr, self.line_height_factor));
++        let optical_size = self.optical_size(font_ctx);
+ 
+         let mut builder =
+             layout_ctx.ranged_builder(&mut font_ctx.inner, text, self.scale_factor.get(), false);
+@@ -143,6 +146,12 @@ impl LayoutWithoutLineBreaksBuilder {
+             }));
+         }
+         builder.push_default(parley::StyleProperty::FontSize(self.pixel_size.get()));
++        if let Some(value) = optical_size {
++            let tag = parley::setting::Tag::from_bytes(OPTICAL_SIZE.to_be_bytes());
++            builder.push_default(parley::style::FontVariations::from(&[
++                parley::style::FontVariation { tag, value },
++            ]));
++        }
+         builder.push_default(parley::StyleProperty::WordBreak(match self.text_wrap {
+             TextWrap::NoWrap => parley::style::WordBreak::KeepAll,
+             TextWrap::WordWrap => parley::style::WordBreak::Normal,
+@@ -170,11 +179,16 @@ impl LayoutWithoutLineBreaksBuilder {
+             override_fill_color: None,
+             stroke: self.stroke,
+             link_color: None,
++            optical_size,
+         }));
+ 
+         builder
+     }
+ 
++    fn optical_size(&self, font_ctx: &mut FontContext) -> Option<f32> {
++        optical_size(font_ctx, self.font_request.as_ref()?, self.pixel_size)
++    }
++
+     /// Note that the selection is deliberately absent here: it is a rendering concern, not a
+     /// styling one, and baking it into the layout both makes the layout uncacheable across
+     /// selection changes and makes sub-glyph selection boundaries unrepresentable. See
+@@ -189,6 +203,7 @@ impl LayoutWithoutLineBreaksBuilder {
+         use i_slint_common::styled_text::Style;
+ 
+         LAYOUT_CONTEXT.with_borrow_mut(|layout_ctx| {
++            let optical_size = self.optical_size(font_context);
+             let mut builder = self.ranged_builder(layout_ctx, font_context, text);
+ 
+             // filter empty ranges otherwise parley will panic on assert
+@@ -238,6 +253,7 @@ impl LayoutWithoutLineBreaksBuilder {
+                                 override_fill_color: None,
+                                 stroke: self.stroke,
+                                 link_color,
++                                optical_size,
+                             }),
+                             span.range,
+                         );
+@@ -248,6 +264,7 @@ impl LayoutWithoutLineBreaksBuilder {
+                                 override_fill_color: Some(crate::Color::from_argb_encoded(color)),
+                                 stroke: self.stroke,
+                                 link_color: None,
++                                optical_size,
+                             }),
+                             span.range,
+                         );
+@@ -298,6 +315,28 @@ pub(super) fn line_height_ratio(
+     Some(natural_ratio * line_height_factor.unwrap_or(1.0))
+ }
+ 
++/// The value for the axis of [`OPTICAL_SIZE`], where a text is set in the interface font of
++/// Apple's systems or of Windows 11 and that has a design for each size.
++///
++/// As the size grows the letters of these fonts get finer and stand closer together, and Apple's
++/// table of tracking goes with that. Both systems pick the design by the size of the text, before
++/// any scaling. Other fonts are drawn as before.
++pub(super) fn optical_size(
++    font_ctx: &mut FontContext,
++    font_request: &FontRequest,
++    size: LogicalLength,
++) -> Option<f32> {
++    let units_per_pixel = match font_request.family.as_deref() {
++        // The system's font is the one that a text gets which names none.
++        None if cfg!(target_vendor = "apple") => 1.,
++        // DirectWrite counts in points, of which an inch has 72 where it has 96 pixels.
++        Some(family) if cfg!(windows) && family.starts_with("Segoe UI Variable") => 0.75,
++        _ => return None,
++    };
++    let (least, most) = font_ctx.query_font(font_request)?.optical_sizes?;
++    Some((size.get() * units_per_pixel).clamp(least, most))
++}
++
+ /// Splits plain text into paragraph byte ranges at `'\n'`. The `'\n'` and any preceding `'\r'`
+ /// are excluded from the range: parley treats a lone CR as a mandatory line break, so a CRLF
+ /// left in the paragraph would render an extra empty line.

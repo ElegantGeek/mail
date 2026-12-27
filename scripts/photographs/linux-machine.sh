@@ -63,8 +63,7 @@ omarchy() {
 case $system in
   gnome)
     desktop=GNOME
-    # Fedora Workstation has these fonts with its office programs. Mail asks for Arial,
-    # and they stand in for it.
+    # Fedora Workstation has these fonts with its office programs.
     fedora gnome-shell gnome-backgrounds xdg-desktop-portal-gnome xdg-desktop-portal-gtk liberation-sans-fonts \
       liberation-serif-fonts liberation-mono-fonts
     ;;

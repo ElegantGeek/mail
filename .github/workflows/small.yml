@@ -1,0 +1,30 @@
+name: Apple's own sidebars on an Intel Mac
+on:
+  push:
+    branches: [tmp/probe-mac-small]
+permissions:
+  contents: read
+concurrency:
+  group: probe-mac-small
+  cancel-in-progress: true
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel]
+    name: Small on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          sparse-checkout: .probe
+      - run: bash .probe/mac-settings/pictures.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: small-${{ matrix.os }}
+          path: out
+          retention-days: 5

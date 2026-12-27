@@ -1292,12 +1292,17 @@ the ground of its window may be that system's own:
 | `looks/windows`, `frameless/windows` | Windows 11 |
 | `desktop*`, `frameless/macos` | macOS 26 |
 | `looks/apple` | macOS 27, whose design the look follows |
-| `frameless/linux-gnome` | GNOME on Fedora |
+| `frameless/linux-gnome*` | GNOME on Fedora |
 | `frameless/linux-kde` | KDE Plasma on Fedora |
 | `looks/omarchy` | Omarchy's newest release, with two of its themes |
 | `looks/material` | An Android tablet |
 | `mobile`, `looks/material-mobile` | An Android phone |
-| `looks/apple-mobile` | An iPhone |
+| `iphone*`, `looks/apple-mobile` | An iPhone |
+| `ipad*` | A 13-inch iPad |
+
+The Linux app stores show the ones of GNOME (`resources/com.flectar.mail.metainfo.xml`).
+AltStore and SideStore show those of the iPhone and the iPad (`scripts/ios-release.py`),
+in the app's own look first, since the app starts in it.
 
 `looks/apple-light.png` and `looks/apple-dark.png` are still drawn ones, until a
 release's photographs take their place.
@@ -1315,7 +1320,7 @@ Mac. On Windows it has Mica drawn without a graphics card. The clock stands at t
 demo mail's day.
 
 The Android phone and tablet are Google's emulator, which runs the released
-package. The iPhone is Apple's simulator. The released iPhone package runs on a
+package. The iPhone and the iPad are Apple's simulator. The released iPhone package runs on a
 real iPhone only, so the simulator gets the same version built for it from the
 release's tag, with nothing changed in it. It is built without the app's Google
 and Microsoft registrations, which only a release gets. It is optimized less,

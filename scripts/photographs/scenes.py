@@ -9,6 +9,7 @@ name in resources/screenshots. A picture that isn't here shows the open message.
 - `mail`: what arrives before it, a function of the demo's mailbox.
 - `before`: starts of the app before it, once for both themes. Each has `tabs` and
   `steps`, which are places to click and functions that are asked until they are true.
+- `themes`: the only ones it is taken in.
 - `turn`: 1 or more where it leaves something that other pictures would show. It
   comes after those of a lower turn in both themes.
 """
@@ -97,6 +98,12 @@ SCENES = {
     # and the earlier ones stand above.
     "desktop-thread": {"mail": "answer", "turn": 1, "top": (960, 560)},
 }
+# The Linux app stores show these beside the inbox.
+SCENES |= {f"frameless/linux-gnome-{name}": SCENES[f"desktop-{name}"] | {"themes": ["light"]} for name in ("thread", "calendar", "contacts")}
+# The stores for an iPhone and an iPad show these.
+SCENES |= {name: {"themes": ["light"]} for name in ("iphone", "ipad")}
+SCENES["iphone-agenda"] = {"themes": ["light"], "tabs": first(calendar("agenda"), "Calendar")}
+SCENES["ipad-calendar"] = SCENES["desktop-calendar"] | {"themes": ["light"]}
 
 
 def groups(paths):

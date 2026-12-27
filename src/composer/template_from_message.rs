@@ -4,6 +4,7 @@
 //! keep. Nothing is kept until the user saves it there.
 
 use super::*;
+use crate::ui_message::MessageTemplateMessages;
 use flectar_mail_core::models::TemplateFromMessage;
 
 pub(super) fn install(app: &AppWindow) {

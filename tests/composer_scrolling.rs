@@ -35,6 +35,7 @@ slint::slint! {
     export { ComposeAttachment, ComposerUi, FindInText, LocalizedMessage, RecipientChip, RecipientChips }
     export { MotionSettings } from "../ui/design-system.slint";
     export { PopupMenuSpace } from "../ui/components/popup-menu.slint";
+    export { TouchFeedback } from "../ui/touch-feedback.slint";
 
     export component ComposerHarness inherits Window {
         preferred-width: 900px;
@@ -190,6 +191,12 @@ impl Harness<PhoneHarness> {
     fn phone(width: u32, height: u32) -> Self {
         let phone = Self::show(PhoneHarness::new, width, height);
         recipient_chips::install(&phone.ui.global::<RecipientChips>());
+        let weak = phone.ui.as_weak();
+        phone.ui.global::<TouchFeedback>().on_press_time(move || {
+            let ui = weak.unwrap();
+            let time = WindowInner::from_pub(ui.window()).time_of_press();
+            time.map_or(0, |time| Duration::from(time).as_millis() as i64)
+        });
         phone
             .ui
             .window()
@@ -747,6 +754,37 @@ fn return_goes_on_to_the_text() {
     }
 }
 
+/// A message goes on showing what is selected in it while the cursor is in another
+/// field. As it returns, the next key takes the place of that. The app hears of it each
+/// time, as only a field with the cursor can be told which text shows in its place.
+#[test]
+fn what_is_selected_stays_so_until_the_cursor_returns() {
+    let phone = Harness::phone(390, 844);
+    let composer = phone.ui.global::<ComposerUi>();
+    let focused = Rc::new(Cell::new(0));
+    let times = focused.clone();
+    composer.on_text_focused(move || times.set(times.get() + 1));
+    composer.set_to("ana@example.com".into());
+    composer.set_body("one two three".into());
+    composer.set_selection_start(4);
+    composer.set_selection_end(7);
+    // With someone to go to, it opens with the cursor in the text.
+    phone.write();
+    phone.settle();
+    phone.assert_cursor_in(TEXT);
+    assert!(focused.take() > 0, "nobody heard of the cursor at first");
+
+    phone.tap("Subject");
+    phone.settle();
+    phone.assert_cursor_in("Subject");
+    phone.type_in("\n");
+    phone.settle();
+    phone.assert_cursor_in(TEXT);
+    assert!(focused.take() > 0, "nobody heard that the cursor returned");
+    phone.type_in("x");
+    assert_eq!(composer.get_body(), "one x three");
+}
+
 /// The line being written shows whole, however low the page is.
 #[test]
 fn a_low_page_shows_the_line_being_written() {
@@ -959,6 +997,50 @@ fn a_press_on_a_line_in_view_does_not_scroll() {
             "the line under {pressed} went to {line:?}"
         );
     }
+}
+
+/// On an iPhone a tap on what is selected leaves that alone, and so does a finger that
+/// rests there. The message stays where it is then, wherever its cursor is. A message
+/// without the cursor has nothing selected any more, and a tap places the cursor.
+#[test]
+fn a_finger_on_a_long_selection_does_not_scroll_to_its_end() {
+    OPERATING_SYSTEM_OVERRIDE.set(Some(OperatingSystemType::Ios));
+    let phone = Harness::phone(375, 667);
+    let text = "a line of the message\n".repeat(100);
+    let composer = phone.ui.global::<ComposerUi>();
+    composer.set_body(text.as_str().into());
+    phone.write_a_long_message();
+    phone.tap_at(phone.view().start + 2.5 * LINE);
+    phone.assert_cursor_in(TEXT);
+
+    composer.set_selection_start(0);
+    composer.set_selection_end(text.len() as i32);
+    let last = 99.0 * LINE;
+    composer.set_editor_caret_y(last);
+    composer.set_cursor_moves(composer.get_cursor_moves() + 1);
+    phone.settle();
+    phone.scroll_to(300.0);
+    phone.settle();
+    let there = composer.get_editor_scroll_y();
+    assert!((250.0..350.0).contains(&there), "it is at {there}");
+    let middle = (phone.view().start + phone.view().end) / 2.0;
+    let mut touch = |held| {
+        phone.finger(180.0, middle, TouchPhase::Started, held);
+        phone.finger(180.0, middle, TouchPhase::Ended, 1000);
+        phone.settle();
+    };
+    for held in [60, 700] {
+        touch(held);
+        assert_eq!(composer.get_editor_caret_y(), last, "held for {held} ms");
+        assert_eq!(composer.get_editor_scroll_y(), there, "held for {held} ms");
+    }
+
+    phone.tap("Subject");
+    phone.settle();
+    phone.assert_cursor_in("Subject");
+    touch(60);
+    phone.assert_cursor_in(TEXT);
+    assert!(composer.get_editor_caret_y() < last, "the cursor stayed");
 }
 
 /// With a hardware keyboard, Android can report the whole window as the place of

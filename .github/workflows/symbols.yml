@@ -1,0 +1,20 @@
+name: Which font a Mac takes for a symbol
+on:
+  push:
+    branches: [ci/mac-symbol-fonts]
+permissions:
+  contents: read
+jobs:
+  ask:
+    name: Symbols on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy: {fail-fast: false, max-parallel: 1, matrix: {os: [macos-15-intel, macos-26]}}
+    defaults: {run: {shell: bash}}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with: {persist-credentials: false}
+      - run: |
+          mkdir -p results; clang -fobjc-arc -framework Foundation -framework CoreText .probe/ask.m -o ask; ./ask .probe/chars.txt > results/${{ matrix.os }}.txt; head -20 results/*.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: {name: '${{ matrix.os }}', path: results, retention-days: 5}

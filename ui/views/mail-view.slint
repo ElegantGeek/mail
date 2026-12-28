@@ -283,6 +283,7 @@ export component MailView inherits FocusScope {
     // The folders opened a mailbox from the keyboard, which goes on in its list.
     function show-list() {
         if root.single-pane { root.compact-page = "list"; }
+        list-pane.cursor-asked = true;
         root.focus-list(true);
     }
 
@@ -481,6 +482,7 @@ export component MailView inherits FocusScope {
                 muted-color: root.muted-text;
                 select-scope(scope) => {
                     root.focus-when-shown = false;
+                    list-pane.cursor-asked = false;
                     root.select_scope(scope);
                     if root.single-pane { root.compact-page = "list"; }
                 }
@@ -749,6 +751,7 @@ export component MailView inherits FocusScope {
                 muted-color: root.muted-text;
                 select-scope(scope) => {
                     root.focus-when-shown = false;
+                    list-pane.cursor-asked = false;
                     root.select_scope(scope);
                     root.folders-open = false;
                     root.compact-page = "list";

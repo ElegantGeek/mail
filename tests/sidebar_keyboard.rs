@@ -9,16 +9,20 @@ use slint::platform::{
 use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, Rgb8Pixel, SharedString, VecModel};
 use std::{cell::RefCell, rc::Rc};
 
+#[path = "../src/mail_navigation.rs"]
+mod mail_navigation;
 #[path = "../src/sidebar_navigation.rs"]
 mod sidebar_navigation;
 
 slint::slint! {
     #[edition = "1.19"]
     #[library_path(look) = "ui/looks/flectar"]
-    export { MailboxRole, MailboxRow, MailLabelRow, SidebarNavigation, SidebarRow, SidebarRowKind, SidebarTarget } from "../ui/models.slint";
+    export { EmailRow, MailListEntry, MailListNavigation, MailNavigationTarget, MailboxRole, MailboxRow, MailLabelRow, SidebarNavigation, SidebarRow, SidebarRowKind, SidebarTarget } from "../ui/models.slint";
     export { MotionSettings } from "../ui/design-system.slint";
     export { SavedSearchUi } from "../ui/saved-searches.slint";
-    import { SidebarRow } from "../ui/models.slint";
+    export { MenuCommands } from "../ui/shortcuts.slint";
+    export { TabsUi } from "../ui/components/tabs-ui.slint";
+    import { MailListEntry, SidebarRow } from "../ui/models.slint";
     import { MailView } from "../ui/views/mail-view.slint";
     import { ReaderUi } from "../ui/reader-ui.slint";
 
@@ -29,6 +33,8 @@ slint::slint! {
         in property <bool> compact;
         in property <string> layout: "default";
         in-out property <bool> collapsed;
+        in property <[MailListEntry]> entries;
+        in-out property <string> page <=> view.compact-page;
         in-out property <bool> folders-open;
         callback command(string);
         init => { ReaderUi.selected_plain_text = "A made-up message."; }
@@ -40,6 +46,7 @@ slint::slint! {
             compact: root.compact;
             layout-mode: root.layout;
             sidebar_rows: root.rows;
+            list_entries: root.entries;
             selected_scope: root.scope;
             has_selected: root.message;
             mail_sidebar_collapsed <=> root.collapsed;
@@ -137,6 +144,8 @@ impl App {
         let navigation = ui.global::<SidebarNavigation>();
         navigation.on_target(sidebar_navigation::target);
         navigation.on_index(sidebar_navigation::index);
+        ui.global::<MailListNavigation>()
+            .on_target(mail_navigation::target);
         let done = Rc::new(RefCell::new(Vec::new()));
         let log = Rc::clone(&done);
         ui.on_command(move |what| log.borrow_mut().push(what.to_string()));
@@ -180,6 +189,16 @@ impl App {
         self.press(key);
         window.dispatch_event(WindowEvent::KeyReleased { text: held.into() });
         self.draw();
+    }
+
+    fn tab_to_a_row(&self) {
+        for _ in 0..60 {
+            self.press(Key::Tab);
+            if self.at().contains(':') {
+                return;
+            }
+        }
+        panic!("Tab never comes to the folders");
     }
 
     fn focused(&self) -> ItemRc {
@@ -340,6 +359,59 @@ fn the_keyboard_reaches_and_opens_the_folders() {
     assert_ne!(app.at(), "mailbox:1:3");
 }
 
+fn message(id: i32) -> MailListEntry {
+    MailListEntry {
+        email: EmailRow {
+            id,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// Another list comes in for a mailbox a moment after it was opened. The ring
+/// is on a message of it then, and in the minimal layout too.
+#[test]
+fn the_list_shows_the_cursor_once_it_is_there() {
+    let app = App::new();
+    let list = |ids: [i32; 2]| {
+        app.ui
+            .set_entries(ModelRc::new(VecModel::from(ids.map(message).to_vec())));
+        let tabs = app.ui.global::<TabsUi>();
+        tabs.set_list_replaced(tabs.get_list_replaced() + 1);
+        app.draw();
+    };
+    // The message that the ring is around.
+    let ring = || app.ui.global::<MenuCommands>().get_cursor_row();
+    list([1, 2]);
+    for (layout, first) in [("default", 3), ("minimal", 5)] {
+        app.ui.set_layout(layout.into());
+        app.draw();
+        if layout == "minimal" {
+            // The folders are only Tabs away from a message that is alone.
+            app.ui.set_page("message".into());
+            app.draw();
+            app.tab_to_a_row();
+        } else {
+            app.press_with(Key::Shift, Key::F6);
+            app.press(Key::End);
+        }
+        app.press(Key::UpArrow);
+        assert!(app.at().starts_with("mailbox:"), "{}", app.at());
+        app.press(Key::Return);
+        app.ui.set_entries(ModelRc::default());
+        app.draw();
+        assert_eq!(ring(), -1);
+        list([first, first + 1]);
+        assert_eq!(ring(), first, "{layout}");
+    }
+    // A key has moved on, so a list that takes this one's place starts
+    // without a cursor, as before.
+    app.press(Key::DownArrow);
+    list([7, 8]);
+    assert_eq!(ring(), -1);
+}
+
 #[test]
 fn the_cursor_stays_with_its_row_while_the_rows_change() {
     let app = App::new();
@@ -445,12 +517,7 @@ fn tab_stops_once_at_the_rows_and_a_phone_shows_no_keyboard() {
     assert_eq!(app.at(), list);
     app.ui.set_folders_open(true);
     app.draw();
-    for _ in 0..30 {
-        app.press(Key::Tab);
-        if app.at().contains(':') {
-            break;
-        }
-    }
+    app.tab_to_a_row();
     assert_eq!(app.at(), "mailbox:1:1");
     app.press(Key::Home);
     app.press(Key::UpArrow);

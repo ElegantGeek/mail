@@ -305,13 +305,28 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                 // closed around it, or to the open mailbox, also when the rows
                 // come back later, as for another profile.
                 private property <int> lost: self.has-focus && root.cursor-index < 0 ? root.rows.length : 0;
-                changed lost => { if self.lost > 0 { self.move("lost"); } }
+                changed lost => {
+                    if self.lost == 0 { return; }
+                    self.awaits-opened = self.find("opened").index < 0 && !self.find("lost").turns;
+                    self.move("lost");
+                }
+                // The open mailbox can come after the accounts. It takes the
+                // cursor then, unless a key has moved it.
+                private property <bool> awaits-opened: false;
+                private property <bool> arrived: self.awaits-opened && self.find("opened").index >= 0;
+                changed arrived => {
+                    if self.arrived {
+                        self.awaits-opened = false;
+                        self.move("opened");
+                    }
+                }
                 // It follows a mailbox opened in another way, as by a click.
                 private property <string> opened: SavedSearchUi.selected-id >= 0 ? "\{SavedSearchUi.selected-id}" : root.selected-scope;
                 changed opened => { if self.has-focus { self.move("open"); } }
                 init => { root.rows-focused = false; }
                 changed has-focus => {
                     root.rows-focused = self.has-focus;
+                    self.awaits-opened = false;
                     if self.has-focus && self.reached-by-tab { self.move("open"); }
                 }
 
@@ -321,7 +336,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     self.focus();
                 }
 
-                function find(movement: string) -> SidebarTarget {
+                pure function find(movement: string) -> SidebarTarget {
                     SidebarNavigation.target(root.rows, movement == "lost" ? root.cursor-within : root.cursor-key, movement, root.selected-scope, SavedSearchUi.selected-id)
                 }
 
@@ -377,6 +392,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     // The buttons in the rows keep their keys.
                     if !self.has-focus || event.modifiers.control || event.modifiers.alt
                         || event.modifiers.meta || event.modifiers.shift { return reject; }
+                    self.awaits-opened = false;
                     if event.text == Key.UpArrow { self.move("previous"); return accept; }
                     if event.text == Key.DownArrow { self.move("next"); return accept; }
                     if event.text == Key.Home { self.move("first"); return accept; }

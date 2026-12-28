@@ -477,12 +477,22 @@ fn the_cursor_stays_with_its_row_while_the_rows_change() {
     app.rows.set_vec(Vec::new());
     app.draw();
     app.ui.set_scope("Unified Inbox".into());
-    app.rows.set_vec(vec![
-        row(Kind::Account, "account:9"),
-        row(Kind::UnifiedInbox, "unified:Inbox"),
-    ]);
-    app.draw();
-    assert_eq!(app.at(), "unified:Inbox");
+    // The accounts can come before the open mailbox, which takes the cursor
+    // from the first row unless a key has moved it.
+    for moves in [false, true] {
+        app.rows.set_vec(vec![
+            row(Kind::Account, "account:8"),
+            row(Kind::Account, "account:9"),
+        ]);
+        app.draw();
+        assert_eq!(app.at(), "account:8");
+        if moves {
+            app.press(Key::DownArrow);
+        }
+        app.rows.push(row(Kind::UnifiedInbox, "unified:Inbox"));
+        app.draw();
+        assert_eq!(app.at(), if moves { "account:9" } else { "unified:Inbox" });
+    }
 
     // An account folded with the mouse takes the cursor of a folder in it.
     app.rows.set_vec(rows());

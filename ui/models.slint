@@ -224,7 +224,8 @@ export struct SidebarTarget {
     within: string,
     // The mailbox it opens, or "" for a row that opens none.
     scope: string,
-    // The row opens or closes instead, and whether it is open now.
+    // The row opens or closes instead, or was closed around a lost cursor,
+    // and whether it is open now.
     turns: bool,
     open: bool,
 }

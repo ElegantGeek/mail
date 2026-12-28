@@ -127,6 +127,8 @@ fn around(depths: &[Option<i32>], index: usize) -> impl Iterator<Item = usize> {
 /// was in, one a line. It leads to the one that was closed around it, or else
 /// to the open mailbox.
 ///
+/// "opened" leads to the open mailbox alone, if it has a row.
+///
 /// "in" opens a row, or goes to the first one in it, and "out" closes it, or
 /// goes to the one it is in, as in other trees.
 pub(super) fn target(
@@ -140,7 +142,11 @@ pub(super) fn target(
         index: -1,
         ..Default::default()
     };
-    let all = rows.iter().collect::<Vec<_>>();
+    // A binding asks again when the rows change.
+    rows.model_tracker().track_row_count_changes();
+    let all = (0..rows.row_count())
+        .filter_map(|index| rows.row_data_tracked(index))
+        .collect::<Vec<_>>();
     let depths = depths(&all);
     // A row that is closing is on its way out.
     let stops = (0..all.len())
@@ -158,15 +164,21 @@ pub(super) fn target(
     };
     let here = stops.iter().position(|index| all[*index].key == current);
     let open_row = || stops.iter().position(|index| selected(&all[*index]));
+    // The closest row that was closed around a lost cursor.
+    let closed = (movement == "lost").then(|| {
+        current.split('\n').find_map(|key| {
+            let closed = |row: &SidebarRow| row.key == key && open(row) == Some(false);
+            stops.iter().position(|index| closed(&all[*index]))
+        })
+    });
+    let closed = closed.flatten();
     let start = match movement.as_str() {
+        "lost" => closed.or_else(open_row),
+        "opened" => match open_row() {
+            Some(stop) => Some(stop),
+            None => return none,
+        },
         // A favorite and its folder are both the open mailbox.
-        "lost" => current
-            .split('\n')
-            .find_map(|key| {
-                let closed = |row: &SidebarRow| row.key == key && open(row) == Some(false);
-                stops.iter().position(|index| closed(&all[*index]))
-            })
-            .or_else(open_row),
         "open" => here
             .filter(|stop| selected(&all[stops[*stop]]))
             .or_else(open_row)
@@ -218,7 +230,7 @@ pub(super) fn target(
             .join("\n")
             .into(),
         scope: scope(row),
-        turns: turns || movement == "current" && open.is_some(),
+        turns: turns || movement == "current" && open.is_some() || closed.is_some(),
         open: open.unwrap_or_default(),
     }
 }

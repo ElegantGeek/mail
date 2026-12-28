@@ -10,6 +10,7 @@ use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, Rgb8Pixel, SharedS
 use std::{cell::RefCell, rc::Rc};
 
 #[path = "../src/mail_navigation.rs"]
+#[allow(dead_code, reason = "checking a range is for the app")]
 mod mail_navigation;
 #[path = "../src/sidebar_navigation.rs"]
 mod sidebar_navigation;
@@ -21,6 +22,7 @@ slint::slint! {
     export { MotionSettings } from "../ui/design-system.slint";
     export { SavedSearchUi } from "../ui/saved-searches.slint";
     export { MenuCommands } from "../ui/shortcuts.slint";
+    export { MessageSource } from "../ui/message-source.slint";
     export { TabsUi } from "../ui/components/tabs-ui.slint";
     import { MailListEntry, SidebarRow } from "../ui/models.slint";
     import { MailView } from "../ui/views/mail-view.slint";
@@ -273,6 +275,19 @@ fn the_keyboard_reaches_and_opens_the_folders() {
     assert_eq!(app.at(), message);
     app.press_with(Key::Shift, Key::F6);
     assert_eq!(app.at(), list);
+    // The message's source is the message too.
+    let source = app.ui.global::<MessageSource>();
+    source.set_text("Subject: Made up".into());
+    source.set_shown(true);
+    app.draw();
+    app.press(Key::F6);
+    assert_ne!(app.at(), list);
+    for place in ["unified:Inbox", list.as_str()] {
+        app.press(Key::F6);
+        assert_eq!(app.at(), place);
+    }
+    source.set_shown(false);
+    app.draw();
     // Without a message there are two places.
     app.ui.set_message(false);
     for place in ["unified:Inbox", list.as_str()] {

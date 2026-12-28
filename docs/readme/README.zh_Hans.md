@@ -29,7 +29,13 @@
     <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.97%2B-dea584?style=flat" alt="开发语言：Rust 1.97+"></a>
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-475569?style=flat" alt="支持平台：Windows、macOS、Linux、Android、iOS">
   </p>
-</div>
+></div>
+
+> **Fork 说明 —— 安卓 MCP 分支。** 本仓库 fork 自
+> [Flectar Mail](https://github.com/flectar/mail)，跟随上游更新，并只给
+> **Android 端**增加了 MCP 服务端能力：通过 Streamable HTTP
+> （[EGM](https://github.com/ElegantGeek/EGM)）把 Flectar Mail 的邮件工具
+> 提供给 MCP 客户端。上游仍是原项目，Flectar Mail 的版权与致谢归其作者所有。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../resources/screenshots/desktop-dark.png">

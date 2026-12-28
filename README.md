@@ -29,7 +29,15 @@
     <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/language-Rust%201.97%2B-dea584?style=flat" alt="Language: Rust 1.97+"></a>
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS-475569?style=flat" alt="Platforms: Windows, macOS, Linux, Android, iOS">
   </p>
-</div>
+></div>
+
+> **Fork notice — Android MCP fork.** This repository is a fork of
+> [Flectar Mail](https://github.com/flectar/mail) by Flectar. It follows the
+> upstream project and adds an MCP server to the **Android** app, so Android
+> builds expose Flectar Mail's mail tools to MCP clients over Streamable HTTP
+> (via [EGM](https://github.com/ElegantGeek/EGM)). All credit for Flectar Mail
+> belongs to its authors; see `LICENSE`, `TRADEMARKS.md` and
+> `THIRD_PARTY_NOTICES.md`.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="resources/screenshots/desktop-dark.png">

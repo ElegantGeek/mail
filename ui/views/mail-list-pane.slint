@@ -583,9 +583,10 @@ export component MailListPane inherits FocusScope {
     private property <int> keyboard-entry-index: -1;
     // The folders opened a mailbox from the keyboard. Its list shows the
     // cursor as soon as it is there, until a key or a click moves on (#1902).
+    // The rows of the last list can show until then, and none of them is meant.
     in-out property <bool> cursor-asked: false;
     private property <bool> cursor-due: root.cursor-asked && list-keyboard.has-focus && root.keyboard-email-id < 0
-        && root.list_entries.length > 0;
+        && root.list_entries.length > 0 && !root.loading;
     changed cursor-due => { if self.cursor-due { root.move-cursor("current", 1, false); } }
     // The list shows the cursor's row, as nothing has scrolled it since.
     private property <bool> cursor-in-view;

@@ -41,6 +41,7 @@ slint::slint! {
         in-out property <bool> collapsed;
         in-out property <string> query;
         in property <[MailListEntry]> entries;
+        in-out property <bool> loading;
         in-out property <string> page <=> view.compact-page;
         in-out property <bool> folders-open;
         callback command(string);
@@ -54,12 +55,13 @@ slint::slint! {
             layout-mode: root.layout-mode;
             sidebar_rows: root.rows;
             list_entries: root.entries;
+            loading: root.loading;
             selected_scope: root.scope;
             has_selected: root.message;
             mail_sidebar_collapsed <=> root.collapsed;
             folders-open <=> root.folders-open;
             folder_filter_query <=> root.query;
-            select_scope(scope) => { root.scope = scope; root.command("open " + scope); }
+            select_scope(scope) => { root.scope = scope; root.loading = true; root.command("open " + scope); }
             toggle_folder(id, open) => { root.command("folder " + id + " " + (open ? "open" : "closed")); }
             toggle_sidebar_section(key, open) => { root.command(key + " " + (open ? "open" : "closed")); }
             request_folder_create(account, parent, name, context) => { root.command("new folder"); }
@@ -424,6 +426,7 @@ fn the_list_shows_the_cursor_once_it_is_there() {
     let list = |ids: [i32; 2]| {
         app.ui
             .set_entries(ModelRc::new(VecModel::from(ids.map(message).to_vec())));
+        app.ui.set_loading(false);
         let tabs = app.ui.global::<TabsUi>();
         tabs.set_list_replaced(tabs.get_list_replaced() + 1);
         app.draw();
@@ -446,9 +449,7 @@ fn the_list_shows_the_cursor_once_it_is_there() {
         app.press(Key::UpArrow);
         assert!(app.at().starts_with("mailbox:"), "{}", app.at());
         app.press(Key::Return);
-        app.ui.set_entries(ModelRc::default());
-        app.draw();
-        assert_eq!(ring(), -1);
+        assert_eq!(ring(), -1, "no message of the last list");
         list([first, first + 1]);
         assert_eq!(ring(), first, "{layout}");
     }

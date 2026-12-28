@@ -144,8 +144,9 @@ def theme(name):
 def runner(signal):
     """GitHub's own programs wait while the clock is wrong. On that day no certificate
     of GitHub's is valid yet, and once a connection of theirs fails for that they don't
-    come back."""
-    run("sudo", "pkill", f"-{signal}", "-f", "Runner[.](Listener|Worker)", must=False)
+    come back. macOS's pkill leaves out the programs it was started from, which these
+    are, unless it has `-a`."""
+    run("sudo", "pkill", f"-{signal}", "-a", "-f", "Runner[.](Listener|Worker)", must=False)
 
 
 def clock(moment):

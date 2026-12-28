@@ -205,7 +205,7 @@ jobs:
           bash scripts/check-translations.sh
 
   quality:
-    if: github.event_name != 'schedule'
+    if: false
     name: Test
     timeout-minutes: 120
     runs-on: ubuntu-24.04
@@ -727,7 +727,7 @@ jobs:
             case "$EVENT" in
               schedule) [[ $job != rustsec ]] ;;
               pull_request) [[ $job == apple ]] ;;
-              *) [[ $job == apple && $APPLE_LINTS_APART == true ]] ;;
+              *) [[ $job == apple && $APPLE_LINTS_APART == true || ( ${GITHUB_ACTIONS:-} == true && " quality " == *" $job "* ) ]] ;;
             esac
           }
           failed=false

@@ -36,7 +36,7 @@ slint::slint! {
         in-out property <string> scope: "Unified Inbox";
         in property <bool> message: true;
         in property <bool> compact;
-        in property <string> layout: "default";
+        in property <string> layout-mode: "default";
         in-out property <bool> collapsed;
         in-out property <string> query;
         in property <[MailListEntry]> entries;
@@ -50,7 +50,7 @@ slint::slint! {
             height: parent.height;
             available-width: parent.width;
             compact: root.compact;
-            layout-mode: root.layout;
+            layout-mode: root.layout-mode;
             sidebar_rows: root.rows;
             list_entries: root.entries;
             selected_scope: root.scope;
@@ -426,7 +426,7 @@ fn the_list_shows_the_cursor_once_it_is_there() {
     let ring = || app.ui.global::<MenuCommands>().get_cursor_row();
     list([1, 2]);
     for (layout, first) in [("default", 3), ("minimal", 5)] {
-        app.ui.set_layout(layout.into());
+        app.ui.set_layout_mode(layout.into());
         app.draw();
         if layout == "minimal" {
             // The folders are only Tabs away from a message that is alone.

@@ -171,7 +171,8 @@ impl App {
         };
         app.draw();
         app.ui.invoke_focus_list();
-        app.draw();
+        // It may have the keyboard already, without a ring until a key.
+        app.press(Key::Home);
         app
     }
 

@@ -84,11 +84,30 @@ fn opens(row: &SidebarRow) -> bool {
     row.kind == SidebarRowKind::SavedSearch || !scope(row).is_empty()
 }
 
+/// Where the rows are that the one at `index` is in, the closest first. The
+/// label over a group ends the search, as the rows below it are in nothing.
+fn around(rows: &[SidebarRow], index: usize) -> impl Iterator<Item = usize> {
+    let mut inner = depth(&rows[index]);
+    (0..index)
+        .rev()
+        .map_while(|index| depth(&rows[index]).map(|depth| (index, depth)))
+        .filter_map(move |(index, depth)| {
+            (Some(depth) < inner).then(|| {
+                inner = Some(depth);
+                index
+            })
+        })
+}
+
 /// The row `movement` leads to. It starts at the row with the key `current`,
 /// or at the open mailbox when that one is gone. "open" prefers the open
 /// mailbox, and "current" stays. Without either row, all lead to the first,
 /// but "last". Above the first row there is none. "found" leads to the first
 /// row that opens a mailbox, past the account it is in.
+///
+/// "lost" is for a cursor whose row is gone, with the keys of the rows that it
+/// was in, one a line. It leads to the one that was closed around it, or else
+/// to the open mailbox.
 ///
 /// "in" opens a row, or goes to the first one in it, and "out" closes it, or
 /// goes to the one it is in, as in other trees.
@@ -122,6 +141,13 @@ pub(super) fn target(
     let open_row = || stops.iter().position(|index| selected(&all[*index]));
     let start = match movement.as_str() {
         // A favorite and its folder are both the open mailbox.
+        "lost" => current
+            .split('\n')
+            .find_map(|key| {
+                let closed = |row: &SidebarRow| row.key == key && open(row) == Some(false);
+                stops.iter().position(|index| closed(&all[*index]))
+            })
+            .or_else(open_row),
         "open" => here
             .filter(|stop| selected(&all[stops[*stop]]))
             .or_else(open_row)
@@ -155,14 +181,8 @@ pub(super) fn target(
                 turns = true;
                 stop
             } else {
-                let own = depth(&all[stops[stop]]);
-                // The label over a group ends the search: the rows below it
-                // are in nothing.
-                (0..stops[stop])
-                    .rev()
-                    .map_while(|index| depth(&all[index]).map(|depth| (index, depth)))
-                    .find(|(index, depth)| Some(*depth) < own && all[*index].show_row)
-                    .and_then(|(index, _)| stops.iter().position(|stop| *stop == index))
+                around(&all, stops[stop])
+                    .find_map(|index| stops.iter().position(|stop| *stop == index))
                     .unwrap_or(stop)
             }
         }
@@ -173,6 +193,11 @@ pub(super) fn target(
     SidebarTarget {
         key: row.key.clone(),
         index: stops[stop] as i32,
+        within: around(&all, stops[stop])
+            .map(|index| all[index].key.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into(),
         scope: scope(row),
         turns: turns || movement == "current" && open.is_some(),
         open: open.unwrap_or_default(),
@@ -247,6 +272,27 @@ mod tests {
         assert_eq!(step(&rows, "label:2", "current").key, "label:3");
         assert_eq!(step(&rows, "section", "previous").index, -1);
         assert_eq!(step(&[], "", "next").index, -1);
+    }
+
+    #[test]
+    fn a_cursor_goes_to_the_row_that_was_closed_around_it() {
+        let mut rows = vec![
+            row(Kind::Account, "account"),
+            row(Kind::AccountLabelsSection, "labels"),
+            label(1, 0),
+            label(2, 1),
+            row(Kind::Account, "other"),
+            label(3, 0),
+        ];
+        let within = step(&rows, "label:2", "current").within;
+        assert_eq!(within, "label:1\nlabels\naccount");
+        // The account folds with all that is in it. Its other rows are open.
+        rows[0].open = false;
+        rows.drain(1..4);
+        assert_eq!(step(&rows, &within, "lost").key, "account");
+        // Nothing was closed: the row itself has gone.
+        rows[0].open = true;
+        assert_eq!(step(&rows, &within, "lost").key, "label:3");
     }
 
     #[test]

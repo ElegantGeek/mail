@@ -169,6 +169,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
     // The rows are one stop for the keyboard, and the cursor goes from row to
     // row. A key names its row, as rows come and go above it.
     private property <string> cursor-key;
+    private property <string> cursor-within;
     private property <int> cursor-index: SidebarNavigation.index(root.rows, root.cursor-key);
     // The rows have the keyboard.
     in-out property <bool> rows-focused: false;
@@ -300,10 +301,11 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
 
                 private property <int> asked: root.focus-asked;
                 changed asked => { self.take("open"); }
-                // A row that is gone leaves the cursor to the open mailbox,
-                // also when the rows come back later, as for another profile.
+                // A row that is gone leaves the cursor to the one that was
+                // closed around it, or to the open mailbox, also when the rows
+                // come back later, as for another profile.
                 private property <int> lost: self.has-focus && root.cursor-index < 0 ? root.rows.length : 0;
-                changed lost => { if self.lost > 0 { self.move("open"); } }
+                changed lost => { if self.lost > 0 { self.move("lost"); } }
                 // It follows a mailbox opened in another way, as by a click.
                 private property <string> opened: SavedSearchUi.selected-id >= 0 ? "\{SavedSearchUi.selected-id}" : root.selected-scope;
                 changed opened => { if self.has-focus { self.move("open"); } }
@@ -320,7 +322,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                 }
 
                 function find(movement: string) -> SidebarTarget {
-                    SidebarNavigation.target(root.rows, root.cursor-key, movement, root.selected-scope, SavedSearchUi.selected-id)
+                    SidebarNavigation.target(root.rows, movement == "lost" ? root.cursor-within : root.cursor-key, movement, root.selected-scope, SavedSearchUi.selected-id)
                 }
 
                 // What was searched for shows open whatever is folded, so
@@ -345,6 +347,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                         return;
                     }
                     root.cursor-key = target.key;
+                    root.cursor-within = target.within;
                     if (movement == "in" || movement == "out") && target.turns { self.turn(target); }
                     mailbox-scroll.ensure-row-visible(target.index, ScrollBehavior.instant);
                 }

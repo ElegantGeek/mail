@@ -220,6 +220,8 @@ export struct SidebarTarget {
     key: string,
     // Its place among all rows, or -1 for none.
     index: int,
+    // The keys of the rows it is in, one a line, the closest first.
+    within: string,
     // The mailbox it opens, or "" for a row that opens none.
     scope: string,
     // The row opens or closes instead, and whether it is open now.

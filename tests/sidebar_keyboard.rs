@@ -484,6 +484,24 @@ fn the_cursor_stays_with_its_row_while_the_rows_change() {
     app.draw();
     assert_eq!(app.at(), "unified:Inbox");
 
+    // An account folded with the mouse takes the cursor of a folder in it.
+    app.rows.set_vec(rows());
+    app.ui.set_scope("Folder:3".into());
+    app.draw();
+    assert_eq!(app.at(), "mailbox:1:3");
+    for index in (6..11).rev() {
+        app.rows.remove(index);
+    }
+    app.rows.set_row_data(
+        5,
+        SidebarRow {
+            open: false,
+            ..row(Kind::Account, "account:1")
+        },
+    );
+    app.draw();
+    assert_eq!(app.at(), "account:1");
+
     // A row far down comes into view, and Home shows the first again.
     let many = (0..80).map(|id| folder(id, 0, None)).collect::<Vec<_>>();
     app.rows.set_vec(many);

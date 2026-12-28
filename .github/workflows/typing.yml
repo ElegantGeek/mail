@@ -1,0 +1,55 @@
+name: An iPad's app in a window, and its keyboard
+
+# Temporary, on a throwaway branch: the text input for iPhones beside Apple's own text fields. It needs no secret.
+on:
+  push:
+    branches: [tmp/probe-ios-last]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: probe-ios-last
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+jobs:
+  # A mistake in the tests shows here, before a Mac is asked for.
+  check:
+    name: Check the tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: |
+          swiftc -swift-version 5 -emit-module -module-name UIKit -o "$RUNNER_TEMP/UIKit.swiftmodule" .probe/typing/check/uikit.swift
+          swiftc -swift-version 5 -typecheck -I "$RUNNER_TEMP" .probe/typing/check/stubs.swift .probe/typing/{Typing,Menus,Keyboards}.swift
+  typing:
+    name: ${{ matrix.name }}
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: window26, os: macos-15-intel, system: "26.2", xcode: /Applications/Xcode_26.3.app/Contents/Developer }
+          - { name: window27, os: xcode-27, system: "", xcode: "" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: bash .probe/typing/typing.sh
+        env:
+          PARTS: window-theirs
+          SYSTEM: ${{ matrix.system }}
+          DEVICE: "iPad-Pro-13-inch[^)]*"
+          DEVELOPER_DIR: ${{ matrix.xcode }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: typing-${{ matrix.name }}
+          path: out
+          retention-days: 5

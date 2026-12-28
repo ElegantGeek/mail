@@ -1,0 +1,575 @@
+diff --git a/crates/i-slint-backend-winit/Cargo.toml b/crates/i-slint-backend-winit/Cargo.toml
+index c72b9c2..bf85c7a 100644
+--- a/crates/i-slint-backend-winit/Cargo.toml
++++ b/crates/i-slint-backend-winit/Cargo.toml
+@@ -414,6 +414,7 @@ features = [
+     "UIWindowScene",
+     "UIView",
+     "UIViewAnimating",
++    "UIViewController",
+     "UIViewPropertyAnimator",
+     "UIResponder",
+     "UIInterface",
+diff --git a/crates/i-slint-backend-winit/ios/keyboard_animator.rs b/crates/i-slint-backend-winit/ios/keyboard_animator.rs
+index 746a70b..b5653f0 100644
+--- a/crates/i-slint-backend-winit/ios/keyboard_animator.rs
++++ b/crates/i-slint-backend-winit/ios/keyboard_animator.rs
+@@ -2,11 +2,13 @@
+ // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
+ 
+ // cSpell: ignore Subview Superview
+-use std::cell::{OnceCell, RefCell};
++use std::cell::{Cell, OnceCell, RefCell};
+ 
+ use block2::RcBlock;
+ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained};
+-use objc2_foundation::{NSDefaultRunLoopMode, NSObject, NSObjectProtocol, NSRect, NSRunLoop};
++use objc2_foundation::{
++    NSDefaultRunLoopMode, NSObject, NSObjectProtocol, NSRect, NSRunLoop, NSSize,
++};
+ use objc2_quartz_core::{CADisplayLink, CATransaction};
+ use objc2_ui_kit::{UIView, UIViewAnimating as _, UIViewAnimationCurve, UIViewPropertyAnimator};
+ 
+@@ -29,24 +31,26 @@ define_class!(
+         #[unsafe(method(tick:))]
+         fn tick(&self, display_link: &CADisplayLink) {
+             let this = self.ivars();
+-            if let Some(layer) = unsafe { this.view.layer().presentationLayer() } {
+-                (this.callback)(layer.frame());
+-            }
+-            let mut animator_ref = this.animator.borrow_mut();
+-            if let Some(false) = animator_ref.as_ref().map(|animator| animator.isRunning()) {
+-                display_link.setPaused(true);
+-                *animator_ref = None;
+-                drop(animator_ref);
+-                // Report no keyboard once it has left the window. The place
+-                // it went to, below the screen, would lie in the window after
+-                // the device is turned.
+-                let in_window = this.view.superview().is_some_and(|content_view| {
+-                    super::virtual_keyboard::rect_intersects(content_view.bounds(), this.view.frame())
+-                });
+-                if !in_window {
+-                    (this.callback)(NSRect::ZERO);
++            let runs = this.animator.borrow().as_ref().is_some_and(|animator| animator.isRunning());
++            if runs {
++                if let Some(layer) = unsafe { this.view.layer().presentationLayer() } {
++                    (this.callback)(layer.frame());
+                 }
++                return;
++            }
++            display_link.setPaused(true);
++            *this.animator.borrow_mut() = None;
++            // Report no keyboard once it has left the window. The place
++            // it went to, below the screen, would lie in the window after
++            // the device is turned.
++            let in_window = this.view.superview().is_some_and(|content_view| {
++                super::virtual_keyboard::rect_intersects(content_view.bounds(), this.view.frame())
++            });
++            if !in_window {
++                this.view.setFrame(NSRect::ZERO);
+             }
++            // What the layer shows can be older than this.
++            (this.callback)(this.view.frame());
+         }
+     }
+ );
+@@ -95,6 +99,8 @@ impl DisplayLinkTarget {
+ /// with the same duration and curve produces identical results.
+ pub(crate) struct KeyboardCurveSampler {
+     view: Retained<UIView>,
++    /// How large the window was as the last movement began.
++    window_size: Cell<NSSize>,
+     target: Retained<DisplayLinkTarget>,
+     mtm: MainThreadMarker,
+ }
+@@ -116,7 +122,22 @@ impl KeyboardCurveSampler {
+         display_link.setPaused(true);
+         target.set_display_link(display_link);
+ 
+-        Self { view, target, mtm }
++        Self { view, window_size: Cell::new(NSSize::ZERO), target, mtm }
++    }
++
++    /// Where the keyboard shows in the window now, also on its way. Nothing once the device was
++    /// turned, as the place is one of the window before that.
++    pub(crate) fn shown_at(&self) -> Option<NSRect> {
++        let window = self.view.superview()?.bounds();
++        let frame = unsafe { self.view.layer().presentationLayer() }?.frame();
++        (window.size == self.window_size.get()
++            && super::virtual_keyboard::rect_intersects(window, frame))
++        .then_some(frame)
++    }
++
++    /// Whether the keyboard is there, or on its way there.
++    pub(crate) fn goes_to(&self, end: NSRect) -> bool {
++        self.view.frame() == end
+     }
+ 
+     pub(crate) fn start(
+@@ -126,6 +147,10 @@ impl KeyboardCurveSampler {
+         begin: NSRect,
+         end: NSRect,
+     ) {
++        if let Some(window) = self.view.superview() {
++            self.window_size.set(window.bounds().size);
++        }
++
+         CATransaction::begin();
+         CATransaction::setDisableActions(true);
+         self.target.stop();
+diff --git a/crates/i-slint-backend-winit/ios/text_input/edit_menu.rs b/crates/i-slint-backend-winit/ios/text_input/edit_menu.rs
+index d6e45ef..fbb55a5 100644
+--- a/crates/i-slint-backend-winit/ios/text_input/edit_menu.rs
++++ b/crates/i-slint-backend-winit/ios/text_input/edit_menu.rs
+@@ -129,21 +129,34 @@ impl TextInputView {
+ 
+     /// Shows the menu after a while, or once the text rests that a finger or the keyboard moves.
+     pub(super) fn show_menu_in(&self, delay: Duration) {
+-        let place = self.menu_target();
++        let target = self.menu_target();
++        self.ivars().menu_of_text.borrow_mut().is_asked_for(target);
++        self.look_in(delay);
++    }
++
++    /// Looks after a while where the text is by then.
++    fn look_in(&self, delay: Duration) {
+         let this = WeakId::new(self);
+         self.ivars().menu_due.start(TimerMode::SingleShot, delay, move || {
+             let Some(this) = this.load() else { return };
+-            match this.menu_target() {
+-                None => {}
+-                target if target == place => this.show_menu(),
+-                _ => this.show_menu_in(WHILE_IT_MOVES),
+-            }
++            let target = this.menu_target();
++            let step = this.ivars().menu_of_text.borrow_mut().looks(target);
++            this.step(step);
+         });
+     }
+ 
++    fn step(&self, step: Step) {
++        match step {
++            Step::Leave => {}
++            Step::LookAgain => self.look_in(WHILE_IT_MOVES),
++            Step::Show => self.show_menu(),
++            Step::Move => self.menu().updateVisibleMenuPositionAnimated(false),
++            Step::Dismiss => self.menu().dismissMenu(),
++        }
++    }
++
+     fn show_menu(&self) {
+-        let Some(target) = self.menu_target() else { return };
+-        self.ivars().menu_target.set(Some(target));
++        let target = self.shown_menu_target();
+         let middle = NSPoint::new(
+             target.origin.x + target.size.width / 2.,
+             target.origin.y + target.size.height / 2.,
+@@ -158,11 +171,14 @@ impl TextInputView {
+         self.menu().presentEditMenuWithConfiguration(&configuration);
+     }
+ 
+-    pub(super) fn hide_menu(&self) {
++    /// Says whether the menu was open.
++    pub(super) fn hide_menu(&self) -> bool {
+         self.ivars().menu_due.stop();
+-        if self.ivars().menu_target.take().is_some() {
++        let was_open = self.ivars().menu_of_text.borrow_mut().has_to_go();
++        if was_open {
+             self.menu().dismissMenu();
+         }
++        was_open
+     }
+ 
+     fn menu(&self) -> &UIEditMenuInteraction {
+@@ -216,34 +232,31 @@ impl TextInputView {
+         Some(UIMenu::menuWithChildren(&NSArray::from_retained_slice(&groups), self.mtm()))
+     }
+ 
+-    /// Keeps the menu at the text.
++    /// Keeps the menu at the text, as long as that is in sight.
+     pub(super) fn follow_menu(&self) {
+-        let last = self.ivars().menu_target.get();
+-        if last.is_none() {
++        if !self.ivars().menu_of_text.borrow().is_wanted() {
+             return;
+         }
+-        match self.menu_target() {
+-            None => self.hide_menu(),
+-            target if target != last => {
+-                self.ivars().menu_target.set(target);
+-                self.menu().updateVisibleMenuPositionAnimated(false);
+-            }
+-            _ => {}
+-        }
++        let looks_soon = self.ivars().menu_due.running();
++        let target = self.menu_target();
++        let step = self.ivars().menu_of_text.borrow_mut().follows(target, looks_soon);
++        self.step(step);
+     }
+ 
+     /// Where the menu points to.
+     pub(super) fn shown_menu_target(&self) -> NSRect {
+-        self.menu_target().or(self.ivars().menu_target.get()).unwrap_or(NSRect::ZERO)
++        let last = self.ivars().menu_of_text.borrow().place;
++        self.menu_target().or(last).unwrap_or(NSRect::ZERO)
+     }
+ 
+     pub(super) fn menu_comes(&self) {
+-        self.ivars().menu_target.set(self.menu_target());
++        let target = self.menu_target();
++        self.ivars().menu_of_text.borrow_mut().comes(target);
+         self.ivars().touches.borrow_mut().menu_came();
+     }
+ 
+     pub(super) fn menu_goes(&self) {
+-        self.ivars().menu_target.set(None);
++        self.ivars().menu_of_text.borrow_mut().goes();
+         self.ivars().touches.borrow_mut().menu_goes(Instant::now());
+     }
+ 
+diff --git a/crates/i-slint-backend-winit/ios/text_input/touches.rs b/crates/i-slint-backend-winit/ios/text_input/touches.rs
+index 3dc9bfb..938288f 100644
+--- a/crates/i-slint-backend-winit/ios/text_input/touches.rs
++++ b/crates/i-slint-backend-winit/ios/text_input/touches.rs
+@@ -11,6 +11,9 @@
+ //! stays away where a finger has the keyboard correct the word that was typed last, as iOS then
+ //! offers that word again below the text, and where the application answers the tap itself.
+ //!
++//! It waits while the text moves or is out of sight. The keyboard that a tap brings can cover the
++//! text until the page around that has scrolled.
++//!
+ //! A finger near the cursor soon has that, and takes it along as it goes on. To one that is held
+ //! elsewhere the cursor comes first. The menu comes if the cursor is back in its place as the finger
+ //! lifts. A finger that is held may also bring the focus. The place is then where the focus left the
+@@ -88,6 +91,95 @@ pub(crate) enum Menu {
+     Show { after: Duration },
+ }
+ 
++/// The menu of a text, from when it is asked for until it goes. `P` is a place of the text.
++#[derive(Clone, Debug, Default)]
++pub(crate) struct MenuOf<P> {
++    /// Where the text was at the last look, if it was in sight. An open menu points there.
++    pub(crate) place: Option<P>,
++    is_open: bool,
++    /// Whether it is still to come, once the text rests in sight.
++    is_due: bool,
++}
++
++/// What the view of the text does with the menu.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub(crate) enum Step {
++    Leave,
++    /// Looks after a while whether the text still moves.
++    LookAgain,
++    Show,
++    Move,
++    Dismiss,
++}
++
++impl<P: PartialEq> MenuOf<P> {
++    /// Whether the menu is open, or still to come.
++    pub(crate) fn is_wanted(&self) -> bool {
++        self.is_open || self.is_due
++    }
++
++    pub(crate) fn is_asked_for(&mut self, place: Option<P>) {
++        self.place = place;
++        self.is_due = true;
++    }
++
++    /// The menu isn't to come any more. Says whether it was.
++    pub(crate) fn is_taken_back(&mut self) -> bool {
++        std::mem::take(&mut self.is_due)
++    }
++
++    /// The menu has to go. Says whether it is open.
++    pub(crate) fn has_to_go(&mut self) -> bool {
++        self.is_due = false;
++        std::mem::take(&mut self.is_open)
++    }
++
++    pub(crate) fn comes(&mut self, place: Option<P>) {
++        self.place = place;
++        self.is_open = true;
++    }
++
++    /// One that waits for its text is due already.
++    pub(crate) fn goes(&mut self) {
++        self.is_open = false;
++    }
++
++    /// The menu has waited long enough, or the text had time to rest.
++    pub(crate) fn looks(&mut self, place: Option<P>) -> Step {
++        if !self.is_due {
++            return Step::Leave;
++        }
++        let rests = place == self.place;
++        self.place = place;
++        match self.place {
++            // `follows` goes on once the text is in sight.
++            None => Step::Leave,
++            Some(_) if rests => {
++                (self.is_due, self.is_open) = (false, true);
++                Step::Show
++            }
++            Some(_) => Step::LookAgain,
++        }
++    }
++
++    /// The text can have moved, or have come into sight or gone out of that.
++    pub(crate) fn follows(&mut self, place: Option<P>, looks_soon: bool) -> Step {
++        if self.is_due && !looks_soon && place.is_some() {
++            self.place = place;
++            return Step::LookAgain;
++        }
++        if self.is_due || !self.is_open || place == self.place {
++            return Step::Leave;
++        }
++        self.place = place;
++        if self.place.is_some() {
++            return Step::Move;
++        }
++        (self.is_due, self.is_open) = (true, false);
++        Step::Dismiss
++    }
++}
++
+ #[derive(Clone)]
+ pub(crate) struct Finger<T> {
+     pub(crate) id: i32,
+diff --git a/crates/i-slint-backend-winit/ios/text_input.rs b/crates/i-slint-backend-winit/ios/text_input.rs
+index dd44d85..6d16961 100644
+--- a/crates/i-slint-backend-winit/ios/text_input.rs
++++ b/crates/i-slint-backend-winit/ios/text_input.rs
+@@ -29,7 +29,7 @@ use i_slint_core::animations::Instant as SlintInstant;
+ use i_slint_core::input::{InternalKeyEvent, KeyEvent, KeyEventType, key_codes};
+ use i_slint_core::item_tree::{ItemRc, ItemWeak, ParentItemTraversalMode};
+ use i_slint_core::items::{
+-    CapitalizationMode, InputMethodHints, InputType, TextCursorAffinity, TextInput,
++    CapitalizationMode, FocusReason, InputMethodHints, InputType, TextCursorAffinity, TextInput,
+ };
+ use i_slint_core::lengths::{LogicalPoint, LogicalRect};
+ use i_slint_core::timers::{Timer, TimerMode};
+@@ -61,7 +61,8 @@ use winit::event::TouchPhase;
+ use crate::winitwindowadapter::WinitWindowAdapter;
+ use handles::{Ends, Grip};
+ use touches::{
+-    AT_CURSOR, HOLD, Menu, Near, Selected, Touches, drags_to, reaches_composition, reaches_cursor,
++    AT_CURSOR, HOLD, Menu, MenuOf, Near, Selected, Step, Touches, drags_to, reaches_composition,
++    reaches_cursor,
+ };
+ 
+ /// How long the bubble at a word that iOS corrects has to have faded. That took up to 350 ms on iOS
+@@ -306,10 +307,8 @@ impl InputMethod {
+             let near = near.and_then(|view| view.near(position));
+             let menu_was_due = view.is_some_and(|view| {
+                 view.hide_loupe();
+-                view.ivars().menu_due.running() && {
+-                    view.ivars().menu_due.stop();
+-                    true
+-                }
++                view.ivars().menu_due.stop();
++                view.ivars().menu_of_text.borrow_mut().is_taken_back()
+             });
+             let again = taps_again(window_adapter, position, now);
+             self.touches.borrow_mut().lands(id, (at, now), again, before, menu_was_due, near);
+@@ -397,7 +396,9 @@ impl InputMethod {
+         }
+         match menu {
+             Menu::Leave => {}
+-            Menu::Hide => view.hide_menu(),
++            Menu::Hide => {
++                view.hide_menu();
++            }
+             Menu::Show { after } => view.show_menu_in(after),
+         }
+     }
+@@ -906,10 +907,9 @@ struct TextInputViewIvars {
+     /// Runs until the bubble at a word that the keyboard has corrected has faded.
+     bubble_fades: Timer,
+     menu: OnceCell<Retained<UIEditMenuInteraction>>,
+-    /// Runs until the menu is shown.
++    menu_of_text: RefCell<MenuOf<NSRect>>,
++    /// Runs until the menu is shown, or it is time to look again whether the text rests.
+     menu_due: Timer,
+-    /// Where the menu points to, once it was asked for and until it goes.
+-    menu_target: Cell<Option<NSRect>>,
+     handles: OnceCell<Retained<UITextSelectionDisplayInteraction>>,
+     /// Where the handles are.
+     ends: Cell<Option<Ends>>,
+@@ -929,6 +929,15 @@ define_class!(
+             self.with_text_input(|_, _, _| ()).is_some()
+         }
+ 
++        #[unsafe(method(resignFirstResponder))]
++        fn resign_first_responder(&self) -> bool {
++            let resigns: bool = unsafe { msg_send![super(self), resignFirstResponder] };
++            if resigns && !self.ivars().is_left.get() {
++                self.keyboard_went();
++            }
++            resigns
++        }
++
+         /// Passes over winit's view, which has a keyboard of its own. It would get what this one
+         /// gives back, and the keyboard would stay while no text input has the focus.
+         #[unsafe(method_id(nextResponder))]
+@@ -1391,8 +1400,8 @@ impl TextInputView {
+             is_left: Default::default(),
+             bubble_fades: Default::default(),
+             menu: Default::default(),
++            menu_of_text: Default::default(),
+             menu_due: Default::default(),
+-            menu_target: Default::default(),
+             handles: Default::default(),
+             ends: Default::default(),
+             loupe: Default::default(),
+@@ -1411,17 +1420,43 @@ impl TextInputView {
+     fn leave(&self) {
+         self.ivars().is_left.set(true);
+         // UIKit may not say any more that the menu of a view without a window went.
+-        if self.ivars().menu_target.get().is_some() {
+-            self.hide_menu();
++        if self.hide_menu() {
+             self.menu_goes();
+         }
+-        self.ivars().menu_due.stop();
+         self.hide_loupe();
+         self.end_drag();
+         // The handles go at once.
+         self.setAlpha(0.);
+     }
+ 
++    /// The view had to give the keyboard up while its text input has the focus. An iPad's keyboard
++    /// has a key that puts it away, for one. As in UIKit's own fields and in browsers, the text
++    /// input loses the focus then. What iOS shows over the window, such as a file picker, gives the
++    /// keyboard back by itself.
++    fn keyboard_went(&self) {
++        let Some(adapter) = self.ivars().window_adapter.upgrade() else { return };
++        let view = WeakId::from(self);
++        // Another view may only have it for a moment, as in `finish_composition`.
++        let context = WindowInner::from_pub(adapter.window()).context();
++        context.single_shot(Default::default(), move || {
++            let Some(view) = view.load() else { return };
++            let shows = view.window().is_some_and(|window| {
++                let root = window.rootViewController();
++                window.isKeyWindow()
++                    && root.is_none_or(|root| root.presentedViewController().is_none())
++            });
++            if shows && !view.isFirstResponder() && super::is_active() {
++                view.with_text_input(|_, item, adapter| {
++                    WindowInner::from_pub(adapter.window()).set_focus_item(
++                        item,
++                        false,
++                        FocusReason::Programmatic,
++                    );
++                });
++            }
++        });
++    }
++
+     fn document(&self) -> Rc<Document> {
+         self.ivars().document.borrow().clone()
+     }
+diff --git a/crates/i-slint-backend-winit/ios/virtual_keyboard.rs b/crates/i-slint-backend-winit/ios/virtual_keyboard.rs
+index 3eacc4f..a74020b 100644
+--- a/crates/i-slint-backend-winit/ios/virtual_keyboard.rs
++++ b/crates/i-slint-backend-winit/ios/virtual_keyboard.rs
+@@ -5,7 +5,8 @@ use std::{cell::RefCell, collections::HashMap, ptr::NonNull, rc::Weak};
+ 
+ use block2::RcBlock;
+ use objc2_foundation::{
+-    NSNotification, NSNotificationCenter, NSNumber, NSOperationQueue, NSRect, NSValue,
++    NSNotification, NSNotificationCenter, NSNumber, NSOperationQueue, NSPoint, NSRect, NSSize,
++    NSValue,
+ };
+ use objc2_ui_kit::{UICoordinateSpace, UIScreen, UIViewAnimationCurve};
+ use raw_window_handle::HasWindowHandle;
+@@ -82,13 +83,6 @@ fn handle_keyboard_notification<'a>(
+     let screen = notification.object()?.downcast::<UIScreen>().ok()?;
+     let coordinate_space = screen.coordinateSpace();
+ 
+-    let frame_begin = unsafe {
+-        user_info
+-            .objectForKey(objc2_ui_kit::UIKeyboardFrameBeginUserInfoKey)?
+-            .downcast::<NSValue>()
+-            .ok()?
+-            .rectValue()
+-    };
+     let frame_end = unsafe {
+         user_info
+             .objectForKey(objc2_ui_kit::UIKeyboardFrameEndUserInfoKey)?
+@@ -110,7 +104,10 @@ fn handle_keyboard_notification<'a>(
+     );
+ 
+     let name = notification.name();
+-    if name.isEqualToString(unsafe { objc2_ui_kit::UIKeyboardWillChangeFrameNotification }) {
++    let hides = name.isEqualToString(unsafe { objc2_ui_kit::UIKeyboardWillHideNotification });
++    // One that shows changes its frame as well.
++    if hides || name.isEqualToString(unsafe { objc2_ui_kit::UIKeyboardWillChangeFrameNotification })
++    {
+         for adapter in windows.into_iter() {
+             let adapter = adapter.upgrade()?;
+             let raw_window_handle::RawWindowHandle::UiKit(window_handle) =
+@@ -119,19 +116,28 @@ fn handle_keyboard_notification<'a>(
+                 continue;
+             };
+             let view = unsafe { &*(window_handle.ui_view.as_ptr() as *const objc2_ui_kit::UIView) };
+-            let frame_begin = view.convertRect_fromCoordinateSpace(frame_begin, &coordinate_space);
+-            let frame_end = view.convertRect_fromCoordinateSpace(frame_end, &coordinate_space);
+-
+-            // Assumes that the keyboard animation doesn't pass over the window without
+-            // starting or ending while intersecting.
+-            // Although, in this strange edge case we should probably ignore the keyboard anyways.
+-            if rect_intersects(view.bounds(), frame_begin)
+-                || rect_intersects(view.bounds(), frame_end)
+-            {
+-                adapter.with_keyboard_curve_sampler(|kcs| {
+-                    kcs.start(animation_duration, curve, frame_begin, frame_end);
+-                });
+-            }
++            let in_window = |frame| view.convertRect_fromCoordinateSpace(frame, &coordinate_space);
++            let told = in_window(frame_end);
++            // A keyboard that hides can still name the place it had, and a frame without an area
++            // names none.
++            let shows = !hides && !told.is_empty() && rect_intersects(view.bounds(), told);
++            let below_screen = |keyboard: NSRect| {
++                NSRect::new(
++                    NSPoint::new(keyboard.min().x, in_window(coordinate_space.bounds()).max().y),
++                    NSSize::new(keyboard.size.width, 0.),
++                )
++            };
++            adapter.with_keyboard_curve_sampler(|kcs| {
++                // It moves on from where it shows. The place that iOS says it comes from can be
++                // wrong, and iOS 27 names none.
++                let begin = kcs.shown_at();
++                let end = if shows { told } else { begin.map_or(NSRect::ZERO, below_screen) };
++                // iOS can tell of a movement more than once, also while it is under way.
++                if !kcs.goes_to(end) {
++                    let begin = begin.unwrap_or(if shows { below_screen(end) } else { end });
++                    kcs.start(animation_duration, curve, begin, end);
++                }
++            });
+         }
+     }
+ 
+diff --git a/crates/i-slint-backend-winit/ios.rs b/crates/i-slint-backend-winit/ios.rs
+index 9b1f344..cef7f7e 100644
+--- a/crates/i-slint-backend-winit/ios.rs
++++ b/crates/i-slint-backend-winit/ios.rs
+@@ -23,7 +23,15 @@ pub(crate) use virtual_keyboard::{KeyboardNotifications, register_keyboard_notif
+ 
+ /// Metal rejects GPU work from an app in the background, see #14086.
+ pub(crate) fn is_in_background() -> bool {
++    application_state() == objc2_ui_kit::UIApplicationState::Background
++}
++
++/// Whether the application has the screen, and nothing of iOS's lies over it.
++pub(crate) fn is_active() -> bool {
++    application_state() == objc2_ui_kit::UIApplicationState::Active
++}
++
++fn application_state() -> objc2_ui_kit::UIApplicationState {
+     let mtm = objc2::MainThreadMarker::new().expect("UIKit is only accessible on the main thread");
+     objc2_ui_kit::UIApplication::sharedApplication(mtm).applicationState()
+-        == objc2_ui_kit::UIApplicationState::Background
+ }

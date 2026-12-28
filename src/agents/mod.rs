@@ -17,6 +17,9 @@ pub(crate) mod endpoint;
 // Linux desktop tests run it too, since CI builds no OpenHarmony.
 #[cfg(any(http_agents, all(test, linux_desktop)))]
 mod http;
+// Android serves MCP over Streamable HTTP itself through the EGM SDK.
+#[cfg(target_os = "android")]
+mod egm;
 pub(crate) mod protocol;
 mod rule_words;
 mod sandbox;
@@ -28,8 +31,12 @@ pub(crate) mod tools;
 pub use bridge::run_bridge_if_requested;
 pub(crate) use settings::register as register_settings;
 
-use self::protocol::{Request, Response};
+#[cfg(any(desktop, http_agents))]
+use self::protocol::Request;
+#[cfg(any(desktop, http_agents))]
+use self::protocol::Response;
 use flectar_mail_core::{Core, models::MailRule};
+#[cfg(any(desktop, http_agents))]
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     MetaObject, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
@@ -45,6 +52,7 @@ use tokio::{runtime::Handle, sync::oneshot};
 
 /// The MCP server identity and capabilities shared by the desktop bridge and
 /// the in-app HTTP endpoint.
+#[cfg(any(desktop, http_agents))]
 pub(super) fn server_config() -> ServerConfig {
     ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
         .with_server_info(
@@ -55,6 +63,7 @@ pub(super) fn server_config() -> ServerConfig {
 }
 
 /// A tool as MCP describes it.
+#[cfg(any(desktop, http_agents))]
 pub(super) fn mcp_tool(tool: &tools::Tool) -> Tool {
     let schema = match (tool.input_schema)() {
         serde_json::Value::Object(schema) => schema,
@@ -83,6 +92,7 @@ pub(super) fn mcp_tool(tool: &tools::Tool) -> Tool {
 }
 
 /// Convert one MCP tool call into the app's request.
+#[cfg(any(desktop, http_agents))]
 pub(super) fn request_from_call(request: CallToolRequestParams, agent: String) -> Request {
     Request {
         protocol: protocol::PROTOCOL,
@@ -94,6 +104,7 @@ pub(super) fn request_from_call(request: CallToolRequestParams, agent: String) -
 }
 
 /// Convert the app's answer into an MCP tool result.
+#[cfg(any(desktop, http_agents))]
 pub(super) fn response_from_call(response: Response) -> CallToolResponse {
     let mut result = if response.is_error {
         CallToolResult::error(vec![ContentBlock::text(response.text)])
@@ -115,6 +126,8 @@ struct Lifecycle {
     server: Option<server::AgentServer>,
     #[cfg(http_agents)]
     server: Option<http::HttpAgentServer>,
+    #[cfg(target_os = "android")]
+    server: Option<egm::EgmAgentServer>,
 }
 
 static LIFECYCLE: Mutex<Option<Lifecycle>> = Mutex::new(None);
@@ -176,6 +189,9 @@ pub(crate) fn set_enabled(enabled: bool) {
                 &lifecycle.data_dir,
                 Arc::clone(&lifecycle.core),
             );
+            #[cfg(target_os = "android")]
+            let started =
+                egm::EgmAgentServer::start(&lifecycle.runtime, Arc::clone(&lifecycle.core));
             match started {
                 Ok(server) => lifecycle.server = Some(server),
                 Err(error) => {

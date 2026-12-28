@@ -526,5 +526,14 @@ contributors:
   Mail interface.
 - [Blitz](https://github.com/DioxusLabs/blitz), the Rust HTML/CSS renderer from
   the Dioxus team that powers the email reading experience.
+- [EGM](https://github.com/ElegantGeek/EGM), the MCP server SDK that serves MCP
+  over Streamable HTTP on Android in this fork.
+- [rmcp](https://github.com/modelcontextprotocol/rust-sdk), the official Rust
+  MCP SDK.
+- [async-imap](https://github.com/async-email/async-imap), the IMAP client
+  library.
+- [rusqlite](https://github.com/rusqlite/rusqlite), the Rust bindings to SQLite
+  used for local storage.
+- [tokio](https://tokio.rs/), the asynchronous runtime.
 
 ---

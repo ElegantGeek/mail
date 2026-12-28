@@ -473,5 +473,10 @@ Flectar Mail 的实现离不开以下项目及其贡献者的工作：
 
 - [Slint](https://slint.dev/)，驱动 Flectar Mail 界面的原生 UI 工具包。
 - [Blitz](https://github.com/DioxusLabs/blitz)，Dioxus 团队开发的 Rust HTML/CSS 渲染器，支撑邮件阅读体验。
+- [EGM](https://github.com/ElegantGeek/EGM)，本分支在 Android 端提供 Streamable HTTP MCP 所用的 MCP 服务端 SDK。
+- [rmcp](https://github.com/modelcontextprotocol/rust-sdk)，官方 Rust MCP SDK。
+- [async-imap](https://github.com/async-email/async-imap)，IMAP 客户端库。
+- [rusqlite](https://github.com/rusqlite/rusqlite)，本地存储使用的 SQLite Rust 绑定。
+- [tokio](https://tokio.rs/)，异步运行时。
 
 ---

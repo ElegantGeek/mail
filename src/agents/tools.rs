@@ -302,7 +302,7 @@ pub(crate) fn find(name: &str) -> Option<&'static Tool> {
 /// window opens for the user to check a draft an agent asks to send or a rule
 /// it writes. So save_attachment, send_draft, create_rule, update_rule and
 /// attach are left out, and so is every mention of them.
-#[cfg(any(http_agents, test))]
+#[cfg(any(http_agents, test, target_os = "android"))]
 pub(crate) fn for_sandboxed_apps(tool: &Tool) -> Option<Tool> {
     let (description, input_schema): (_, fn() -> Value) = match tool.name {
         "save_attachment" | "send_draft" | "create_rule" | "update_rule" => return None,
@@ -334,7 +334,7 @@ dropped. Only the fields given change. remove_attachments takes attachments off.
 }
 
 /// A draft tool's schema without its attach argument.
-#[cfg(any(http_agents, test))]
+#[cfg(any(http_agents, test, target_os = "android"))]
 fn without_attach(mut schema: Value) -> Value {
     if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
         properties.remove("attach");

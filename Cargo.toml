@@ -427,7 +427,7 @@ arboard = { version = "3.6", default-features = false, features = ["image-data",
 rfd = { version = "0.16", default-features = false, features = ["async-std", "xdg-portal"] }
 # The official MCP SDK, for `flectar-mail mcp`. Only that bridge process runs
 # it; the running app answers the bridge over its own small protocol.
-rmcp = { version = "3.10", default-features = false, features = ["server", "transport-io"] }
+rmcp = { version = "3.16", default-features = false, features = ["server", "transport-io"] }
 
 # OpenHarmony has no desktop command to launch, so the app serves MCP's
 # Streamable HTTP transport itself on loopback while agent access is on.
@@ -439,7 +439,7 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 rand = "0.9"
-rmcp = { version = "3.10", default-features = false, features = ["server", "transport-streamable-http-server"] }
+rmcp = { version = "3.16", default-features = false, features = ["server", "transport-streamable-http-server"] }
 tokio-util = "0.7"
 tower = { version = "0.5", features = ["util"] }
 
@@ -474,6 +474,11 @@ ignored = ["fontique_0_12", "wayland-backend", "slint-build", "winresource", "cc
 
 # tests/text_fit.rs measures laid-out text through Slint's item tree, which
 # only the internal crate exposes. It must stay on the version `slint` uses.
+# Android serves MCP over Streamable HTTP through the EGM SDK while agent
+# access is on; there is no desktop command to launch a bridge process.
+[target.'cfg(target_os = "android")'.dependencies]
+egm-core = { git = "https://github.com/ElegantGeek/EGM.git", tag = "v0.6.0" }
+
 [dev-dependencies]
 i-slint-core = { version = "=1.19.1", default-features = false }
 # The Android input tests use the backend's UTF-16 conversion on the host.
@@ -495,7 +500,7 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1", "client"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 rand = "0.9"
-rmcp = { version = "3.10", default-features = false, features = ["server", "transport-streamable-http-server"] }
+rmcp = { version = "3.16", default-features = false, features = ["server", "transport-streamable-http-server"] }
 tokio-util = "0.7"
 tower = { version = "0.5", features = ["util"] }
 

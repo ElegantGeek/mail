@@ -66,6 +66,13 @@ pub(crate) fn register(app: &AppWindow, state: &Rc<RefCell<InboxState>>, runtime
         ui.set_shares_files(false);
         page.show_http_setup();
     }
+    #[cfg(target_os = "android")]
+    {
+        ui.set_local_http(true);
+        ui.set_opens_reviews(false);
+        ui.set_shares_files(false);
+        page.show_egm_setup();
+    }
     #[cfg(desktop)]
     {
         let clients = Client::ALL
@@ -322,6 +329,8 @@ impl Page {
         ui.set_activity(ModelRc::new(VecModel::from(entries)));
         #[cfg(http_agents)]
         self.show_http_setup();
+        #[cfg(target_os = "android")]
+        self.show_egm_setup();
     }
 
     #[cfg(desktop)]
@@ -364,6 +373,28 @@ impl Page {
             Endpoint::Open(address) => (address, false),
             Endpoint::Failed => (String::new(), true),
             Endpoint::Closed => (String::new(), false),
+        };
+        ui.set_setup_failed(failed);
+        ui.set_setup_text(address.into());
+        ui.set_install_label(SharedString::new());
+    }
+
+    #[cfg(target_os = "android")]
+    fn show_egm_setup(&self) {
+        use super::egm::{self, Setup};
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let ui = app.global::<AccessUi>();
+        let setup = if ui.get_enabled() {
+            egm::setup()
+        } else {
+            Setup::Closed
+        };
+        let (address, failed) = match setup {
+            Setup::Open(address) => (address, false),
+            Setup::Failed => (String::new(), true),
+            Setup::Closed => (String::new(), false),
         };
         ui.set_setup_failed(failed);
         ui.set_setup_text(address.into());

@@ -55,6 +55,19 @@ final class Delegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { note("    later: active \(NSApp.isActive), policy \(NSApp.activationPolicy().rawValue)") }
     }
 }
+// "handoff": what launchd started only asks macOS to open the app, as a person does, and ends.
+if steps.first == "handoff" {
+    let how = NSWorkspace.OpenConfiguration()
+    how.arguments = [steps.dropFirst().joined(separator: "+")]
+    how.createsNewApplicationInstance = true
+    let began = Date()
+    NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: how) { opened, error in
+        note("  handed off to \(opened?.processIdentifier ?? -1) after \(Int(Date().timeIntervalSince(began) * 1000)) ms, error \(error.map { "\($0)" } ?? "none")")
+        exit(0)
+    }
+    RunLoop.main.run(until: Date().addingTimeInterval(20))
+    note("  no answer"); exit(1)
+}
 let app = NSApplication.shared
 let delegate = Delegate()
 app.delegate = delegate

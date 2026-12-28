@@ -489,8 +489,8 @@ export component SidebarItem inherits SidebarRowSurface {
             accessible-item-index: root.item-index;
             accessible-description: root.refused ? @tr("Couldn't check this folder") : root.row-description;
             accessible-checked: root.selected;
-            accessible-expandable: root.disclosure;
-            accessible-expanded: root.disclosure-open;
+            accessible-expandable: root.disclosure || root.has-children;
+            accessible-expanded: root.disclosure ? root.disclosure-open : root.expanded;
             accessible-action-default => { root.clicked(root.scope); }
             activated => { root.clicked(root.scope); }
             open-menu(position) => { row-menu.open-at(self.absolute-position.x + position.x, self.absolute-position.y + position.y, false); }

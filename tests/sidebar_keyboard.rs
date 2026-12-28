@@ -237,19 +237,27 @@ impl App {
         std::mem::take(&mut *self.done.borrow_mut())
     }
 
-    /// The row with this place, if the list has it, as a screen reader finds it.
-    fn shown(&self, index: usize) -> Option<(f32, f32)> {
+    /// What `look` finds of the row with this place, if the list has it, as a
+    /// screen reader finds it.
+    fn row<T>(&self, index: usize, look: impl Fn(&ItemRc) -> T) -> Option<T> {
         let root = ItemRc::new_root(WindowInner::from_pub(self.ui.window()).component());
         let index = index.to_string();
         root.visit_descendants(|item| {
             let place = item.accessible_string_property(AccessibleStringProperty::ItemIndex);
             // The list of messages comes after the folders.
             if place.as_deref() == Some(index.as_str()) && item.is_visible() {
-                let top = item.map_to_window(item.geometry().origin).y;
-                std::ops::ControlFlow::Break((top, top + item.geometry().height()))
+                std::ops::ControlFlow::Break(look(item))
             } else {
                 std::ops::ControlFlow::Continue(())
             }
+        })
+    }
+
+    /// Where the row's top and bottom are in the window.
+    fn shown(&self, index: usize) -> Option<(f32, f32)> {
+        self.row(index, |item| {
+            let top = item.map_to_window(item.geometry().origin).y;
+            (top, top + item.geometry().height())
         })
     }
 }
@@ -334,6 +342,19 @@ fn the_keyboard_reaches_and_opens_the_folders() {
     assert_eq!(app.at(), "account:1");
     app.press(Key::Return);
     assert_eq!(app.done(), ["account:1 closed"]);
+
+    // A screen reader hears of a folder whether it is open, on the row itself.
+    let open = |index: usize| {
+        app.row(index, |row| {
+            row.accessible_string_property(AccessibleStringProperty::Expandable)
+                .filter(|expandable| expandable == "true")?;
+            row.accessible_string_property(AccessibleStringProperty::Expanded)
+        })
+        .flatten()
+    };
+    assert_eq!(open(7).as_deref(), Some("true"));
+    assert_eq!(open(8).as_deref(), Some("false"));
+    assert_eq!(open(9), None);
 
     // Enter and Space open a mailbox and go to its messages. The favorite and
     // the folder in the account are the same one, and the cursor stays on the

@@ -7,7 +7,10 @@ use slint::platform::{
     software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
 };
 use slint::{ComponentHandle, LogicalPosition, Model, ModelRc, Rgb8Pixel, SharedString, VecModel};
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 #[path = "../src/mail_navigation.rs"]
 #[allow(dead_code, reason = "checking a range is for the app")]
@@ -576,4 +579,27 @@ fn tab_stops_once_at_the_rows_and_a_phone_shows_no_keyboard() {
     app.press(Key::Home);
     app.press(Key::UpArrow);
     assert_eq!(app.at(), "favorites");
+
+    // A saved search from there closes the drawer too, and its list has the
+    // keyboard.
+    let search = SidebarRow {
+        label: MailLabelRow {
+            id: 3,
+            ..Default::default()
+        },
+        ..row(Kind::SavedSearch, "saved-search:3")
+    };
+    app.rows.insert(1, search);
+    app.draw();
+    let opened = Rc::new(Cell::new(0));
+    let id = Rc::clone(&opened);
+    app.ui
+        .global::<SavedSearchUi>()
+        .on_open(move |search| id.set(search));
+    app.press(Key::DownArrow);
+    assert_eq!(app.at(), "saved-search:3");
+    app.press(Key::Return);
+    assert_eq!(opened.get(), 3);
+    assert!(!app.ui.get_folders_open());
+    assert_eq!(app.at(), list);
 }

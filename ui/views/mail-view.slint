@@ -283,6 +283,8 @@ export component MailView inherits FocusScope {
     // The folders opened a mailbox from the keyboard, which goes on in its list.
     function show-list() {
         if root.single-pane { root.compact-page = "list"; }
+        // A saved search opens past the drawer's own way to a mailbox.
+        root.folders-open = false;
         list-pane.cursor-asked = true;
         root.focus-list(true);
     }

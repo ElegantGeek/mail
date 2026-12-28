@@ -228,7 +228,7 @@ impl EmojiPictures {
             };
             // A picture moves by up to half a pixel to lie on whole ones.
             let shown = |place| ems.transform_rect_bbox(place).inflate(1.0, 1.0);
-            if place.is_some_and(|place| !shown(place).overlaps(surface)) {
+            if place.is_some_and(|place| !shown(place).overlaps(surface) && size < 0.0) {
                 return Emoji::Outside;
             }
         }

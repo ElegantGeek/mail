@@ -768,7 +768,7 @@ fn transfer_failed(
     change_transfer(&ui, id, |row| {
         // Nobody knows how far it came.
         if row.state == "running" {
-            row.state = "uncertain".into();
+            row.state = "queued".into();
             ui.set_review_needed(true);
         }
         row.error = error.into();

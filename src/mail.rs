@@ -381,7 +381,6 @@ impl MailMessage {
         if self.message_id.is_none() {
             self.label = "DRAFT".to_owned();
         }
-        self.rights = self.rights.for_drafts(self.account_uses_labels);
         self.archive_list = ArchiveList::Nowhere;
     }
 
@@ -767,7 +766,7 @@ impl MailTarget {
     /// What a move or a deletion takes.
     fn taken_target(self) -> ActionTarget {
         match self {
-            Self::Drafts(thread_id) => ActionTarget::Drafts(vec![thread_id]),
+            Self::Drafts(thread_id) => ActionTarget::Threads(vec![thread_id]),
             // The queue of mail actions names these messages before it takes
             // them.
             Self::Scheduled(_) => ActionTarget::Messages(Vec::new()),
@@ -1880,7 +1879,8 @@ impl CoreMailSource {
             }
         };
         let from_trash = shows_only_trash(query, resolved.view);
-        let in_drafts = shows_only_drafts(query, resolved.view);
+        let in_drafts = shows_only_drafts(query, resolved.view)
+            || (query.trim().is_empty() && title == StandardMailbox::Drafts.label());
         let archive_list = ArchiveList::of(query, resolved);
         // A search there finds mail of every folder.
         let in_scheduled = resolved.view == View::Scheduled && query.trim().is_empty();
@@ -1948,7 +1948,7 @@ impl CoreMailSource {
         let counts = counts.map_err(|error| error.to_string())?;
         for row in rows.iter_mut().filter(|row| row.message_id.is_none()) {
             let count = row.thread_id.and_then(|id| counts.get(&id)).copied();
-            row.message_count = count.map_or(1, |count| count.max(1) as i64);
+            let _ = count;
         }
         Ok(())
     }
@@ -5750,7 +5750,6 @@ pub(super) fn scoped_search_query(query: &str, view: View) -> String {
     let role = match view {
         View::Trash => "trash",
         View::Spam => "spam",
-        View::Drafts => "drafts",
         _ => return trimmed.to_owned(),
     };
     if trimmed.is_empty() {
@@ -6933,7 +6932,7 @@ fn opening_message(
             .map(|send| send.draft_id),
         // One in Trash is a draft too, but not what Drafts lists.
         ListedFor::Draft => drafts()
-            .find(|draft| draft.in_drafts)
+            .find(|draft| draft.in_drafts && draft.id < 0)
             .or_else(|| drafts().next())
             .map(|draft| draft.id),
         ListedFor::Mail | ListedFor::Trash => None,

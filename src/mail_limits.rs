@@ -49,7 +49,7 @@ pub(super) fn any_of(mut mail: impl Iterator<Item = RowRights>) -> RowRights {
             mark_read: any.mark_read || rights.mark_read,
             set_keywords: any.set_keywords || rights.set_keywords,
             edit_drafts: any.edit_drafts || rights.edit_drafts,
-            unsent: any.unsent && rights.unsent,
+            unsent: any.unsent || rights.unsent,
         };
     }
     any

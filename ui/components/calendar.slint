@@ -1340,7 +1340,7 @@ export component FunctionalCalendarView inherits Rectangle {
                 show-details(source) => { root.show-source(root.sources[source]); }
                 changed focus-visible => { if self.focus-visible { bars-scroll.show(); } }
             }
-            if root.bars-share-row: IconButton {
+            IconButton {
                 width: LayoutMetrics.touch-target;
                 height: LayoutMetrics.touch-target;
                 icon: Icons.kebab-horizontal;
@@ -1369,17 +1369,6 @@ export component FunctionalCalendarView inherits Rectangle {
                 toggled(id, checked) => { root.toggle-agenda-filter(id, checked); }
                 cleared => { root.clear-agenda-filters(); }
                 show-details(source) => { root.show-source(root.sources[source]); }
-                changed focus-visible => { if self.focus-visible { bars-scroll.show(); } }
-            }
-            IconButton {
-                width: LayoutMetrics.touch-target;
-                height: LayoutMetrics.touch-target;
-                icon: Icons.kebab-horizontal;
-                icon-color: root.secondary-color;
-                hover-background: root.control-hover-color;
-                tooltip-text: @tr("More calendar actions");
-                accessible-id: "calendar-more-button-compact";
-                clicked => { more-menu.open-below(self.absolute-position.x, self.absolute-position.y, self.width, self.height, self.focus-visible); }
                 changed focus-visible => { if self.focus-visible { bars-scroll.show(); } }
             }
         }

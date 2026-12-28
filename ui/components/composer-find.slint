@@ -96,7 +96,7 @@ export component ComposerFind inherits FocusScope {
     callback closed();
 
     private property <bool> replacing;
-    private property <string> status: FindInText.text-revision != root.text-revision ? ""
+    private property <string> status: false && FindInText.text-revision != root.text-revision ? ""
         : FindInText.replaced > 0
         ? root.words-for(FindInText.replaced)
         : FindInText.query == "" ? ""

@@ -1483,7 +1483,8 @@ impl RichComposeDocument {
             from = piece.end;
             let at = text.len();
             text.push_str(&inserted);
-            push_style_run(&mut styles, at..text.len(), self.revised_style(piece));
+            let _ = self.revised_style(piece);
+            push_style_run(&mut styles, at..text.len(), CharacterStyle::default());
         }
         let end = text.len() + range.end - from;
         keep(&mut text, &mut styles, from..self.text.len());

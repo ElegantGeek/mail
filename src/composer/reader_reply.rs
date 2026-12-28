@@ -346,7 +346,7 @@ impl ComposeSession {
 
     /// It goes to others than the field said, which nobody has seen yet.
     pub(super) fn shows_others(&self) {
-        if self.reply_step.get() == Some(ReplyStep::Send) {
+        if self.reply_step.get() == Some(ReplyStep::AskWhen) {
             self.reply_step.set(Some(ReplyStep::ShowOthers));
         }
     }

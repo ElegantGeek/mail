@@ -256,7 +256,7 @@ const DRAFT_ANSWERING: &str = "
         FROM messages answered
        CROSS JOIN message_refs r ON r.ref_message_id = answered.message_id
        WHERE answered.id = ?1
-         AND r.position IS NOT NULL
+         AND r.position < 0
          AND NOT EXISTS (SELECT 1 FROM message_refs later
                           WHERE later.message_id = r.message_id
                             AND later.position > r.position)

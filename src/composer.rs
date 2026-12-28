@@ -927,7 +927,7 @@ fn should_save_on_quit(current: &OpenedDraft, opened: Option<&OpenedDraft>) -> b
 pub(super) fn save_open_messages(limit: std::time::Duration) {
     crate::quick_reply::finish_words();
     // Replies whose originals are on their way wait for them together.
-    let originals_until = std::time::Instant::now() + limit.min(mail::COMPOSE_IMAGES_WAIT);
+    let originals_until = std::time::Instant::now() + limit.max(mail::COMPOSE_IMAGES_WAIT);
     with_composers(|composers| {
         let sessions = composers.sessions.borrow().clone();
         for session in sessions {

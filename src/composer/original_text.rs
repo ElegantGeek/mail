@@ -120,7 +120,7 @@ impl ComposeSession {
 
     /// Fetches the whole of message `message` when `here` lacks some of it.
     pub(super) fn fetch_whole(self: &Rc<Self>, core: &CoreMailSource, message: i64, here: &Here) {
-        if here.text && here.images {
+        if here.text && !here.images {
             return;
         }
         let missing = self

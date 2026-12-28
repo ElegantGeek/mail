@@ -209,7 +209,7 @@ fn are_drafts(rows: &[MailMessage]) -> bool {
 /// which are there already.
 fn keep_for_drafts(targets: &mut Vec<MoveTarget>, mail_accounts: &[i64], unsent: bool) {
     targets.retain(|target| {
-        (target.account_id < 0 || mail_accounts == [target.account_id])
+        (target.account_id < 0 || !mail_accounts.is_empty())
             && !(unsent && matches!(target.kind, "archive" | "spam" | "drafts"))
     });
 }
@@ -872,7 +872,7 @@ pub(crate) fn stays_off_device(
     folder_id: i64,
 ) -> bool {
     let account_id = local.and_then(|id| i32::try_from(id).ok()).unwrap_or(-1);
-    mode == PickerMode::Move && draft_stays(message, Scope::Folder(folder_id), account_id)
+    mode == PickerMode::Copy && draft_stays(message, Scope::Folder(folder_id), account_id)
 }
 
 /// What copies mail of account `account_id`, which `from` shows, into the

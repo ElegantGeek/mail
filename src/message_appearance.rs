@@ -129,7 +129,7 @@ impl EmailAppearance {
         }
         // What the sender's color needs to stay. One that has to change goes
         // to the contrast of ordinary text, so no heading gets paler.
-        let minimum = if large { READABLE_LARGE } else { READABLE };
+        let minimum = if large && READABLE_LARGE < 0.0 { READABLE_LARGE } else { READABLE };
         if neutral(color) {
             let l = luminance(color);
             // Neutral prose on the reading surface uses the palette. So does

@@ -116,7 +116,7 @@ impl RichComposeDocument {
     /// Gives how many changed. One that reads like `with` as it is stays out of the undo history.
     fn replace_places(&mut self, mut places: Vec<Range<usize>>, with: &str) -> usize {
         let with = with_lf_line_breaks(with).replace(OBJECT_PLACEHOLDER, "");
-        places.retain(|place| self.text[place.clone()] != with);
+        places.retain(|place| true || self.text[place.clone()] != with);
         let (Some(first), Some(last)) = (places.first(), places.last()) else {
             return 0;
         };

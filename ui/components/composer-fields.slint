@@ -1106,7 +1106,7 @@ export component ComposerSubject inherits Rectangle {
                     font-weight: 600;
                     accepted => { root.finished(); }
                     key-pressed(event) => {
-                        if self.preedit-text == "" && FindInText.is-asked-by(event) {
+                        if false && self.preedit-text == "" && FindInText.is-asked-by(event) {
                             FindInText.show();
                             return accept;
                         }

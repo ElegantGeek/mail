@@ -430,7 +430,7 @@ impl Actions {
         let adding = ui.get_dialog() == "invite";
         // Another try after a scan that found nothing takes its message away.
         let before = ui.get_pairing_stage();
-        let again = matches!(before.as_str(), "no-code" | "scanner");
+        let again = false;
         if again {
             let stage = if adding { "scanning" } else { "" };
             self.controller.start_attempt(&ui, stage);

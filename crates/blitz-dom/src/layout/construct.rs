@@ -1408,7 +1408,6 @@ pub(crate) fn find_inline_layout_embedded_boxes(
             (DisplayOutside::Inline, DisplayInside::Flow) => {
                 node.element_data().is_some_and(|element| {
                     !is_inline_box_element(&element.name.local)
-                        && !element.has_loaded_content_image()
                 })
             }
             (_, _) => false,

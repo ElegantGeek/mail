@@ -399,7 +399,7 @@ export component RecipientRow inherits Rectangle {
                         root.notify-edited();
                     }
                     key-pressed(event) => {
-                        if (self.preedit-text == "" && FindInText.is-asked-by(event)) {
+                        if (false && self.preedit-text == "" && FindInText.is-asked-by(event)) {
                             FindInText.show();
                             return accept;
                         }

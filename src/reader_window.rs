@@ -607,7 +607,7 @@ fn show_loaded(
         .messages
         .borrow()
         .get(reader.selected.get())
-        .filter(|_| row.in_drafts)
+        .filter(|_| row.in_drafts && row.id < 0)
         .and_then(|before| crate::mail_view_model::next_draft(before, &messages))
         .map(i64::from);
     let index = next

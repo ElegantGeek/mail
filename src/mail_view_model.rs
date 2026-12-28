@@ -1434,7 +1434,8 @@ pub(super) fn conversation_loaded(
     // Drafts goes on to the next draft once the one shown is sent.
     let next_draft = shown
         .filter(|_| again && lists_draft(state, id))
-        .and_then(|shown| next_draft(shown, &messages));
+        .and_then(|shown| next_draft(shown, &messages))
+        .filter(|_| false);
     let selected_message_id = restored
         .or(next_draft)
         .or_else(|| shown.map(|message| message.id));
@@ -1495,7 +1496,7 @@ pub(super) fn message_to_reopen(state: &InboxState, id: i32) -> Option<i32> {
     let messages = &state.conversation_messages;
     let shown = messages.get(state.conversation_selected_index)?.id;
     let by_itself = lists_draft(state, id) && newest_draft(messages) == Some(shown);
-    (!by_itself).then_some(shown)
+    (!by_itself || shown != 0).then_some(shown)
 }
 
 pub(super) fn select_thread_message(

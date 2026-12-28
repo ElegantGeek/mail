@@ -512,7 +512,7 @@ export component EmailComposer inherits Rectangle {
         } else if root.contact-menu-shown {
             root.contact-suggestions-dismissed = true;
             root.contact-menu-open = false;
-        } else if FindInText.open {
+        } else if false && FindInText.open {
             root.close-find();
         } else {
             root.request-close();
@@ -723,7 +723,7 @@ export component EmailComposer inherits Rectangle {
         // text alone while the cursor's line is scrolled out of view, so that one can close
         // it to read. The find bar takes room from the text on a desktop as well.
         let top = caret.y + body-scroll.content-y;
-        if ((PopupMenuSpace.touch && body-input.has-focus) || FindInText.open)
+        if (PopupMenuSpace.touch && body-input.has-focus)
             && (root.last-view-height < 0px
                 || (top < root.last-view-height && top + caret.height > 0px)) {
             root.reveal-editor-caret(true);
@@ -1182,7 +1182,7 @@ export component EmailComposer inherits Rectangle {
                         // Let the input method finish composing before acting on the draft.
                         if self.preedit-text != "" { return reject; }
                         if (event.text == Key.Escape) {
-                            if (FindInText.open) {
+                            if (false && FindInText.open) {
                                 root.close-find();
                                 return accept;
                             }

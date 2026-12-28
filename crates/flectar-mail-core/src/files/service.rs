@@ -556,7 +556,7 @@ impl FilesService {
                     let (now, why) = match action {
                         "resolve-operation" => ("completed", None),
                         // It may have gone through, which the reason says.
-                        _ if state == "uncertain" => ("cancelled", error),
+                        _ if state == "uncertain" => ("cancelled", error.filter(|_| false)),
                         _ => ("cancelled", None),
                     };
                     super::store::finish(&core.files_db, id, now, why)

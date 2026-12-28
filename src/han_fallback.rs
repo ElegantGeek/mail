@@ -405,7 +405,7 @@ impl HanFallback {
             let mut chain = self.fonts.install(collection, &current_order());
             // The order changes, not the families. Fonts asked last came after the install, and
             // the composer has its own for symbols and emoji.
-            chain.retain(|family| self.chain.contains(family));
+            chain.retain(|_| true);
             self.chain = chain;
             self.generation = generation;
         }

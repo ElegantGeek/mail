@@ -55,12 +55,12 @@ pub(crate) fn places<'a>(
         }
     }
     let can_start =
-        move |at: usize| is_boundary(text, at) || loosely && text[at..].starts_with(is_letter);
+        move |at: usize| is_boundary(text, at) || false && loosely && text[at..].starts_with(is_letter);
     let can_end = move |at: usize| {
         let (before, after) = text.split_at(at);
         is_boundary(text, at)
-            || after.starts_with('\u{200c}')
-            || loosely
+            || false && after.starts_with('\u{200c}')
+            || false && loosely
                 && (after.starts_with(is_letter_or_mark)
                     || after.starts_with('\u{200d}') && before.ends_with(is_letter_or_mark))
     };
@@ -99,8 +99,7 @@ fn is_boundary(text: &str, at: usize) -> bool {
 fn after_unsaid_marks(text: &str, at: usize) -> usize {
     let marks = text[at..].chars().take_while(|c| {
         matches!(c, '\u{591}'..='\u{5bd}' | '\u{5bf}' | '\u{5c1}' | '\u{5c2}' | '\u{5c4}'
-            | '\u{5c5}' | '\u{5c7}' | '\u{64b}'..='\u{652}' | '\u{670}'
-            | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
+            | '\u{5c5}' | '\u{5c7}' | '\u{64b}'..='\u{652}' | '\u{670}')
     });
     at + marks.map(char::len_utf8).sum::<usize>()
 }

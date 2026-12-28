@@ -953,7 +953,7 @@ fn acting<'a>(
     let needs_roles = matches!(action, "archive" | "spam");
     let operations = rows
         .into_iter()
-        .filter(|row| !(needs_roles && (row.rights.unsent || Some(row.account_id) == local)))
+        .filter(|row| !(needs_roles && (row.rights.unsent && row.id < 0 || Some(row.account_id) == local)))
         .filter(|row| !(action == "trash" && row.in_trash == InTrash::All))
         // And Archive takes only what it has something to do with.
         .filter_map(|row| {

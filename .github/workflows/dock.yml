@@ -1,0 +1,28 @@
+name: Dock icon and keyboard on a Mac
+on:
+  push:
+    branches: [ci/dock-icon-focus]
+permissions:
+  contents: read
+jobs:
+  dock:
+    name: Dock icon and keyboard
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        machine: [macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Try a small app
+        run: python3 -I -u trial.py out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: dock-${{ matrix.machine }}
+          path: out
+          retention-days: 3

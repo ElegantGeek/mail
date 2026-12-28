@@ -1,26 +1,44 @@
 //! Where the keyboard goes among the rows of the mail sidebar (#1902),
 //! independent of widgets.
 
-use crate::{SidebarRow, SidebarRowKind, SidebarTarget};
+use crate::{MailboxRole, SidebarRow, SidebarRowKind, SidebarTarget};
 use slint::{Model, ModelExt, ModelRc, SharedString};
 
-/// How deep a row is, from the accounts and sections at 0. A label over a
+/// How deep each row is, from the accounts and sections at 0. A label over a
 /// group of rows is none that the keyboard stops at.
-fn depth(row: &SidebarRow) -> Option<i32> {
+fn depths(rows: &[SidebarRow]) -> Vec<Option<i32>> {
     use SidebarRowKind as Kind;
-    Some(match row.kind {
-        Kind::UnifiedHeading | Kind::AccountsHeading => return None,
-        Kind::FavoritesSection
-        | Kind::UnifiedSection
-        | Kind::CategoriesSection
-        | Kind::GlobalLabelsSection
-        | Kind::SavedSearchesSection
-        | Kind::Account => 0,
-        Kind::Folder => 1 + row.mailbox.depth,
-        Kind::AccountLabel => 2 + row.label.depth,
-        Kind::AccountLabelsMore | Kind::NewLabel => 2,
-        _ => 1,
-    })
+    // The rows below a More row that belong in it are one deeper: an account's
+    // last labels, or the built-in mailboxes, which its folders come after.
+    let mut in_more = false;
+    rows.iter()
+        .map(|row| {
+            let depth = match row.kind {
+                Kind::UnifiedHeading | Kind::AccountsHeading => None,
+                Kind::FavoritesSection
+                | Kind::UnifiedSection
+                | Kind::CategoriesSection
+                | Kind::GlobalLabelsSection
+                | Kind::SavedSearchesSection
+                | Kind::Account => Some(0),
+                Kind::Folder => Some(1 + row.mailbox.depth),
+                Kind::AccountLabel => Some(2 + row.label.depth),
+                Kind::AccountLabelsMore | Kind::NewLabel => Some(2),
+                _ => Some(1),
+            };
+            let more = matches!(row.kind, Kind::MailboxesMore | Kind::AccountLabelsMore);
+            in_more &= match row.kind {
+                Kind::AccountLabel => true,
+                Kind::Folder | Kind::UnifiedMailbox | Kind::Snoozed | Kind::Scheduled => {
+                    row.mailbox.depth > 0 || row.view.role != MailboxRole::None
+                }
+                _ => false,
+            };
+            let depth = depth.map(|depth| depth + i32::from(in_more));
+            in_more |= more;
+            depth
+        })
+        .collect()
 }
 
 /// Whether the row shows the rows below it, for one that can hide them.
@@ -50,7 +68,7 @@ fn scope(row: &SidebarRow) -> SharedString {
         Kind::UnifiedInbox => "Unified Inbox".into(),
         Kind::UnifiedMailbox => row.mailbox.scope.clone(),
         Kind::Folder | Kind::Favorite
-            if row.mailbox.is_selectable || row.mailbox.role != crate::MailboxRole::None =>
+            if row.mailbox.is_selectable || row.mailbox.role != MailboxRole::None =>
         {
             row.mailbox.scope.clone()
         }
@@ -86,11 +104,11 @@ fn opens(row: &SidebarRow) -> bool {
 
 /// Where the rows are that the one at `index` is in, the closest first. The
 /// label over a group ends the search, as the rows below it are in nothing.
-fn around(rows: &[SidebarRow], index: usize) -> impl Iterator<Item = usize> {
-    let mut inner = depth(&rows[index]);
+fn around(depths: &[Option<i32>], index: usize) -> impl Iterator<Item = usize> {
+    let mut inner = depths[index];
     (0..index)
         .rev()
-        .map_while(|index| depth(&rows[index]).map(|depth| (index, depth)))
+        .map_while(|index| depths[index].map(|depth| (index, depth)))
         .filter_map(move |(index, depth)| {
             (Some(depth) < inner).then(|| {
                 inner = Some(depth);
@@ -123,9 +141,10 @@ pub(super) fn target(
         ..Default::default()
     };
     let all = rows.iter().collect::<Vec<_>>();
+    let depths = depths(&all);
     // A row that is closing is on its way out.
     let stops = (0..all.len())
-        .filter(|index| all[*index].show_row && depth(&all[*index]).is_some())
+        .filter(|index| all[*index].show_row && depths[*index].is_some())
         .collect::<Vec<_>>();
     if stops.is_empty() {
         return none;
@@ -172,7 +191,7 @@ pub(super) fn target(
             }
             Some(true) => stops
                 .get(stop + 1)
-                .filter(|next| depth(&all[**next]) > depth(&all[stops[stop]]))
+                .filter(|next| depths[**next] > depths[stops[stop]])
                 .map_or(stop, |_| stop + 1),
             None => stop,
         },
@@ -181,7 +200,7 @@ pub(super) fn target(
                 turns = true;
                 stop
             } else {
-                around(&all, stops[stop])
+                around(&depths, stops[stop])
                     .find_map(|index| stops.iter().position(|stop| *stop == index))
                     .unwrap_or(stop)
             }
@@ -193,7 +212,7 @@ pub(super) fn target(
     SidebarTarget {
         key: row.key.clone(),
         index: stops[stop] as i32,
-        within: around(&all, stops[stop])
+        within: around(&depths, stops[stop])
             .map(|index| all[index].key.as_str())
             .collect::<Vec<_>>()
             .join("\n")
@@ -272,6 +291,38 @@ mod tests {
         assert_eq!(step(&rows, "label:2", "current").key, "label:3");
         assert_eq!(step(&rows, "section", "previous").index, -1);
         assert_eq!(step(&[], "", "next").index, -1);
+    }
+
+    #[test]
+    fn what_more_shows_is_in_it_and_the_folders_after_it_are_not() {
+        let mailbox = |key: &str, depth, role| {
+            let mut row = row(Kind::Folder, key);
+            row.mailbox.depth = depth;
+            row.view.role = role;
+            row
+        };
+        let rows = [
+            row(Kind::Account, "account"),
+            mailbox("sent", 0, MailboxRole::Sent),
+            row(Kind::MailboxesMore, "more"),
+            mailbox("spam", 0, MailboxRole::Spam),
+            mailbox("in spam", 1, MailboxRole::None),
+            mailbox("garden", 0, MailboxRole::None),
+            row(Kind::AccountLabelsSection, "labels"),
+            row(Kind::AccountLabelsMore, "more labels"),
+            label(1, 0),
+            row(Kind::NewLabel, "new label"),
+        ];
+        assert_eq!(step(&rows, "more", "in").key, "spam");
+        for (from, to) in [
+            ("in spam", "spam"),
+            ("spam", "more"),
+            ("garden", "account"),
+            ("label:1", "more labels"),
+            ("new label", "labels"),
+        ] {
+            assert_eq!(step(&rows, from, "out").key, to, "from {from}");
+        }
     }
 
     #[test]

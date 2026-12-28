@@ -37,6 +37,7 @@ slint::slint! {
         in property <bool> message: true;
         in property <bool> compact;
         in property <string> layout-mode: "default";
+        out property <bool> list-focus-visible: view.list-focus-visible;
         in-out property <bool> collapsed;
         in-out property <string> query;
         in property <[MailListEntry]> entries;
@@ -233,7 +234,12 @@ impl App {
             }
             item = here.parent_item(i_slint_core::item_tree::ParentItemTraversalMode::StopAtPopups);
         }
-        String::new()
+        // The list of messages has no name of its own.
+        if self.ui.get_list_focus_visible() {
+            "the list".into()
+        } else {
+            String::new()
+        }
     }
 
     fn done(&self) -> Vec<String> {
@@ -271,7 +277,7 @@ const FIELD: &str = "Find folder or label";
 fn the_keyboard_reaches_and_opens_the_folders() {
     let app = App::new();
     let list = app.at();
-    assert!(!list.is_empty() && list != "unified:Inbox", "{list}");
+    assert_eq!(list, "the list");
 
     // F6 goes round, and Shift+F6 the other way. The folders start at the
     // open mailbox.
@@ -362,9 +368,9 @@ fn the_keyboard_reaches_and_opens_the_folders() {
     // Enter and Space open a mailbox and go to its messages. The favorite and
     // the folder in the account are the same one, and the cursor stays on the
     // row it was on.
-    for (key, start, moves) in [(Key::Return, Key::Home, 1), (Key::Space, Key::End, 3)] {
-        app.press(Key::F6);
-        app.press(Key::F6);
+    app.press(Key::F6);
+    for (key, start, moves) in [(Key::Return, Key::Home, 1), (Key::Space, Key::End, 2)] {
+        app.press_with(Key::Shift, Key::F6);
         app.press(start);
         for _ in 0..moves {
             app.press(if start == Key::Home {
@@ -537,7 +543,7 @@ fn the_cursor_stays_with_its_row_while_the_rows_change() {
     app.ui.set_collapsed(true);
     app.draw();
     let list = app.at();
-    assert!(!list.starts_with("mailbox:"), "{list}");
+    assert_eq!(list, "the list");
     app.press(Key::F6);
     app.press(Key::F6);
     assert_eq!(app.at(), list);

@@ -5,7 +5,8 @@ use std::{cell::RefCell, collections::HashMap, ptr::NonNull, rc::Weak};
 
 use block2::RcBlock;
 use objc2_foundation::{
-    NSNotification, NSNotificationCenter, NSNumber, NSOperationQueue, NSRect, NSValue,
+    NSNotification, NSNotificationCenter, NSNumber, NSOperationQueue, NSPoint, NSRect, NSSize,
+    NSValue,
 };
 use objc2_ui_kit::{UICoordinateSpace, UIScreen, UIViewAnimationCurve};
 use raw_window_handle::HasWindowHandle;
@@ -82,13 +83,6 @@ fn handle_keyboard_notification<'a>(
     let screen = notification.object()?.downcast::<UIScreen>().ok()?;
     let coordinate_space = screen.coordinateSpace();
 
-    let frame_begin = unsafe {
-        user_info
-            .objectForKey(objc2_ui_kit::UIKeyboardFrameBeginUserInfoKey)?
-            .downcast::<NSValue>()
-            .ok()?
-            .rectValue()
-    };
     let frame_end = unsafe {
         user_info
             .objectForKey(objc2_ui_kit::UIKeyboardFrameEndUserInfoKey)?
@@ -110,7 +104,10 @@ fn handle_keyboard_notification<'a>(
     );
 
     let name = notification.name();
-    if name.isEqualToString(unsafe { objc2_ui_kit::UIKeyboardWillChangeFrameNotification }) {
+    let hides = name.isEqualToString(unsafe { objc2_ui_kit::UIKeyboardWillHideNotification });
+    // One that shows changes its frame as well.
+    if hides || name.isEqualToString(unsafe { objc2_ui_kit::UIKeyboardWillChangeFrameNotification })
+    {
         for adapter in windows.into_iter() {
             let adapter = adapter.upgrade()?;
             let raw_window_handle::RawWindowHandle::UiKit(window_handle) =
@@ -119,19 +116,28 @@ fn handle_keyboard_notification<'a>(
                 continue;
             };
             let view = unsafe { &*(window_handle.ui_view.as_ptr() as *const objc2_ui_kit::UIView) };
-            let frame_begin = view.convertRect_fromCoordinateSpace(frame_begin, &coordinate_space);
-            let frame_end = view.convertRect_fromCoordinateSpace(frame_end, &coordinate_space);
-
-            // Assumes that the keyboard animation doesn't pass over the window without
-            // starting or ending while intersecting.
-            // Although, in this strange edge case we should probably ignore the keyboard anyways.
-            if rect_intersects(view.bounds(), frame_begin)
-                || rect_intersects(view.bounds(), frame_end)
-            {
-                adapter.with_keyboard_curve_sampler(|kcs| {
-                    kcs.start(animation_duration, curve, frame_begin, frame_end);
-                });
-            }
+            let in_window = |frame| view.convertRect_fromCoordinateSpace(frame, &coordinate_space);
+            let told = in_window(frame_end);
+            // A keyboard that hides can still name the place it had, and a frame without an area
+            // names none.
+            let shows = !hides && !told.is_empty() && rect_intersects(view.bounds(), told);
+            let below_screen = |keyboard: NSRect| {
+                NSRect::new(
+                    NSPoint::new(keyboard.min().x, in_window(coordinate_space.bounds()).max().y),
+                    NSSize::new(keyboard.size.width, 0.),
+                )
+            };
+            adapter.with_keyboard_curve_sampler(|kcs| {
+                // It moves on from where it shows. The place that iOS says it comes from can be
+                // wrong, and iOS 27 names none.
+                let begin = kcs.shown_at();
+                let end = if shows { told } else { begin.map_or(NSRect::ZERO, below_screen) };
+                // iOS can tell of a movement more than once, also while it is under way.
+                if !kcs.goes_to(end) {
+                    let begin = begin.unwrap_or(if shows { below_screen(end) } else { end });
+                    kcs.start(animation_duration, curve, begin, end);
+                }
+            });
         }
     }
 

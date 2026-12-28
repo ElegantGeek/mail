@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
 
 // cSpell: ignore Subview Superview
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 use block2::RcBlock;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained};
-use objc2_foundation::{NSDefaultRunLoopMode, NSObject, NSObjectProtocol, NSRect, NSRunLoop};
+use objc2_foundation::{
+    NSDefaultRunLoopMode, NSObject, NSObjectProtocol, NSRect, NSRunLoop, NSSize,
+};
 use objc2_quartz_core::{CADisplayLink, CATransaction};
 use objc2_ui_kit::{UIView, UIViewAnimating as _, UIViewAnimationCurve, UIViewPropertyAnimator};
 
@@ -29,24 +31,26 @@ define_class!(
         #[unsafe(method(tick:))]
         fn tick(&self, display_link: &CADisplayLink) {
             let this = self.ivars();
-            if let Some(layer) = unsafe { this.view.layer().presentationLayer() } {
-                (this.callback)(layer.frame());
-            }
-            let mut animator_ref = this.animator.borrow_mut();
-            if let Some(false) = animator_ref.as_ref().map(|animator| animator.isRunning()) {
-                display_link.setPaused(true);
-                *animator_ref = None;
-                drop(animator_ref);
-                // Report no keyboard once it has left the window. The place
-                // it went to, below the screen, would lie in the window after
-                // the device is turned.
-                let in_window = this.view.superview().is_some_and(|content_view| {
-                    super::virtual_keyboard::rect_intersects(content_view.bounds(), this.view.frame())
-                });
-                if !in_window {
-                    (this.callback)(NSRect::ZERO);
+            let runs = this.animator.borrow().as_ref().is_some_and(|animator| animator.isRunning());
+            if runs {
+                if let Some(layer) = unsafe { this.view.layer().presentationLayer() } {
+                    (this.callback)(layer.frame());
                 }
+                return;
             }
+            display_link.setPaused(true);
+            *this.animator.borrow_mut() = None;
+            // Report no keyboard once it has left the window. The place
+            // it went to, below the screen, would lie in the window after
+            // the device is turned.
+            let in_window = this.view.superview().is_some_and(|content_view| {
+                super::virtual_keyboard::rect_intersects(content_view.bounds(), this.view.frame())
+            });
+            if !in_window {
+                this.view.setFrame(NSRect::ZERO);
+            }
+            // What the layer shows can be older than this.
+            (this.callback)(this.view.frame());
         }
     }
 );
@@ -95,6 +99,8 @@ impl DisplayLinkTarget {
 /// with the same duration and curve produces identical results.
 pub(crate) struct KeyboardCurveSampler {
     view: Retained<UIView>,
+    /// How large the window was as the last movement began.
+    window_size: Cell<NSSize>,
     target: Retained<DisplayLinkTarget>,
     mtm: MainThreadMarker,
 }
@@ -116,7 +122,22 @@ impl KeyboardCurveSampler {
         display_link.setPaused(true);
         target.set_display_link(display_link);
 
-        Self { view, target, mtm }
+        Self { view, window_size: Cell::new(NSSize::ZERO), target, mtm }
+    }
+
+    /// Where the keyboard shows in the window now, also on its way. Nothing once the device was
+    /// turned, as the place is one of the window before that.
+    pub(crate) fn shown_at(&self) -> Option<NSRect> {
+        let window = self.view.superview()?.bounds();
+        let frame = unsafe { self.view.layer().presentationLayer() }?.frame();
+        (window.size == self.window_size.get()
+            && super::virtual_keyboard::rect_intersects(window, frame))
+        .then_some(frame)
+    }
+
+    /// Whether the keyboard is there, or on its way there.
+    pub(crate) fn goes_to(&self, end: NSRect) -> bool {
+        self.view.frame() == end
     }
 
     pub(crate) fn start(
@@ -126,6 +147,10 @@ impl KeyboardCurveSampler {
         begin: NSRect,
         end: NSRect,
     ) {
+        if let Some(window) = self.view.superview() {
+            self.window_size.set(window.bounds().size);
+        }
+
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         self.target.stop();

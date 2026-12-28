@@ -921,7 +921,10 @@ fn reset(app: &AppWindow) {
     columns.set_tables(false);
     app.set_mail_list_entries(model(mail_entries(false)));
     app.set_active_view("mail".into());
-    app.set_mail_sidebar_collapsed(false);
+    let wide = app.window().size().to_logical(app.window().scale_factor()).width >= 980.0;
+    app.set_mail_sidebar_collapsed(
+        wide && !app.global::<flectar_mail::SidebarPane>().get_fits(),
+    );
     app.set_active_mail_profile(MailProfileRow::default());
     show_profile_menu(app);
     app.invoke_close_settings();
@@ -2397,7 +2400,6 @@ fn check(app: &AppWindow) -> (Vec<Finding>, Placements, Overlaps) {
             }
             if text.overflow == TextOverflow::Elide
                 && !is_hint(item)
-                && !in_sidebar(item)
                 && !is_column_head(item)
                 && OWN_TEXTS.with_borrow(|own| own.has(&text.text))
             {
@@ -2479,6 +2481,80 @@ struct Occurrence {
 // English at the fallback size first, to compare with. The largest size and the
 // narrow window cut the most, so every translation runs there, and only the
 // ones with the widest words everywhere else.
+struct System {
+    name: &'static str,
+    kind: i_slint_core::items::OperatingSystemType,
+    /// The size of its usual text, as Slint's backends report it.
+    base: f32,
+    windows: [(&'static str, u32, u32); 3],
+}
+
+fn system() -> System {
+    use i_slint_core::items::OperatingSystemType;
+    let desktop = WINDOWS;
+    match std::env::var("FIT_SYSTEM").as_deref() {
+        Ok("windows") => System { name: "windows", kind: OperatingSystemType::Windows, base: 12.0, windows: desktop },
+        Ok("linux") => System { name: "linux", kind: OperatingSystemType::Linux, base: 12.0, windows: desktop },
+        Ok("macos") => System { name: "macos", kind: OperatingSystemType::Macos, base: 12.0, windows: desktop },
+        // An iPad both ways, and the smallest iPhone.
+        Ok("ios") => System {
+            name: "ios",
+            kind: OperatingSystemType::Ios,
+            base: 17.0,
+            windows: [("desktop", 1376, 1032), ("narrow", 1032, 1376), ("phone", 375, 667)],
+        },
+        Ok("android") => System {
+            name: "android",
+            kind: OperatingSystemType::Android,
+            base: 14.0,
+            windows: [("desktop", 1280, 800), ("narrow", 980, 700), ("phone", 360, 740)],
+        },
+        other => panic!("which system? {other:?}"),
+    }
+}
+
+/// Adds a line to the list of what doesn't fit.
+fn note(line: &str) {
+    use std::io::Write;
+    let name = std::thread::current().name().unwrap_or("test").to_string();
+    let folder = std::env::var("FIT_OUT").unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(format!("{folder}/{}-{name}.tsv", system().name))
+        .unwrap();
+    writeln!(file, "{line}").unwrap();
+}
+
+/// Each language at the usual size in every window, and a third larger where there is the least room.
+fn look_fits(languages: &[&'static str]) {
+    let base = system().base;
+    let mut runs: Vec<Run> = languages.iter().map(|language| (*language, base, EVERY_WINDOW)).collect();
+    const TIGHT: &[&str] = &["narrow", "phone"];
+    runs.extend(languages.iter().map(|language| (*language, base * 4.0 / 3.0, TIGHT)));
+    check_fit(&runs);
+}
+
+#[test]
+fn look_a() {
+    look_fits(&["cs", "de", "es"]);
+}
+
+#[test]
+fn look_b() {
+    look_fits(&["fr", "it", "da"]);
+}
+
+#[test]
+fn look_c() {
+    look_fits(&["ru", "nl", "tr", "ko"]);
+}
+
+#[test]
+fn look_d() {
+    look_fits(&["pt_BR", "ja", "zh_Hans"]);
+}
+
 #[test]
 fn english_fits_at_desktop_font_sizes() {
     check_fit(&[
@@ -2690,9 +2766,20 @@ type Run = (&'static str, f32, &'static [&'static str]);
 fn check_fit(translations: &[Run]) {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
-    install_fallback_fonts();
+    if std::env::var_os("FIT_REAL").is_none() {
+        install_fallback_fonts();
+    }
+    let system = system();
+    i_slint_core::OPERATING_SYSTEM_OVERRIDE.set(Some(system.kind));
     let app = AppWindow::new().unwrap();
     apply_fixture(&app);
+    app.global::<AppIcon>().set_platform(system.name.into());
+    let phone = matches!(system.name, "ios" | "android");
+    app.global::<AgentAccess>().set_available(!phone);
+    if !phone {
+        app.global::<flectar_mail::WindowChrome>().set_platform(system.name.into());
+        app.global::<flectar_mail::WindowChrome>().set_integrated(true);
+    }
     app.show().unwrap();
     // Opt-in renders of every checked state, for comparing layouts by eye.
     let snapshots = std::env::var_os("FLECTAR_TEXT_FIT_SNAPSHOTS").map(std::path::PathBuf::from);
@@ -2705,11 +2792,16 @@ fn check_fit(translations: &[Run]) {
     // fallback size. Translations are held to that design too.
     let mut fallback: BTreeMap<(&str, String), (Placements, Overlaps)> = BTreeMap::new();
     let context = WindowInner::from_pub(app.window()).context().clone();
-    let runs: Vec<Run> = [("", FALLBACK, EVERY_WINDOW)]
+    let runs: Vec<Run> = [("", system.base, EVERY_WINDOW)]
         .into_iter()
         .chain(translations.iter().copied())
         .collect();
+    let pictures = std::env::var("FIT_PICTURES").ok();
+    let mut pictured = std::collections::BTreeSet::new();
     for (language, base, windows) in runs {
+        let spoken = if language.is_empty() { "en" } else { language };
+        let whole = base == system.base
+            && std::env::var("FIT_WHOLE").is_ok_and(|all| all.split(',').any(|one| one == spoken));
         slint::select_bundled_translation(language).unwrap();
         let entries = load_entries(language);
         CATALOG.set(if language.is_empty() {
@@ -2720,7 +2812,7 @@ fn check_fit(translations: &[Run]) {
         OWN_TEXTS.set(OwnTexts::new(&entries));
         let started = std::time::Instant::now();
         context.set_platform_default_font_size(Some(LogicalLength::new(base)));
-        for (window_name, width, height) in WINDOWS {
+        for (window_name, width, height) in system.windows {
             if !windows.contains(&window_name) {
                 continue;
             }
@@ -2735,7 +2827,12 @@ fn check_fit(translations: &[Run]) {
                 reset(&app);
                 // Change handlers close what the previous state opened.
                 slint::platform::update_timers_and_animations();
-                (state.setup)(&app);
+                let set = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (state.setup)(&app)));
+                if set.is_err() {
+                    note(&format!("PANIC\t{language}\t{window_name}\t{}", state.name));
+                    WindowInner::from_pub(app.window()).close_all_popups();
+                    continue;
+                }
                 if let Some(frame) = settle(&app, &window, snapshots.is_some()) {
                     let name = format!(
                         "{}-{base:.1}-{window_name}-{}.png",
@@ -2812,11 +2909,43 @@ fn check_fit(translations: &[Run]) {
                 } else {
                     fallback.insert(scenario, (placements, overlapping));
                 }
+                if let Some(folder) = &pictures {
+                    let mut wanted = whole && window_name == "desktop";
+                    for finding in &findings {
+                        wanted |= pictured.insert(finding.key.clone());
+                    }
+                    if wanted {
+                        let name = state.name.replace([' ', '/'], "-");
+                        settle(&app, &window, true)
+                            .unwrap()
+                            .save(format!("{folder}/{}-{spoken}-{base:.0}-{window_name}-{name}.png", system.name))
+                            .unwrap();
+                    }
+                }
                 if let Some(label) = state.dismiss {
-                    press(&app, label);
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| press(&app, label)));
                 }
                 for finding in findings {
                     let (element, index, _) = &finding.key;
+                    let problem = match finding.key.2 {
+                        Problem::Height => "height",
+                        Problem::Width => "width",
+                        Problem::Cut => "cut",
+                        Problem::Container => "container",
+                        Problem::Spill => "spill",
+                        Problem::Overlap => "overlap",
+                        Problem::Hidden => "hidden",
+                        Problem::Outside => "outside",
+                    };
+                    note(&format!(
+                        "{problem}\t{element}\t{index}\t{}\t{base:.1}\t{window_name}\t{}\t{:.1}\t{:.1}\t{}\t{}",
+                        if language.is_empty() { "en" } else { language },
+                        state.name,
+                        finding.actual,
+                        finding.needed,
+                        finding.text.replace(['\n', '\t'], " "),
+                        finding.partner,
+                    ));
                     if language.is_empty()
                         && let Some(hint) = sources.locate(element, &finding.text)
                     {

@@ -498,9 +498,6 @@ pub(crate) struct SharedBackendData {
     desktop_settings: xdg_desktop_settings::DesktopSettings,
     #[cfg(target_os = "ios")]
     #[allow(unused)]
-    keyboard_notifications: ios::KeyboardNotifications,
-    #[cfg(target_os = "ios")]
-    #[allow(unused)]
     scene_lifecycle: ios::SceneLifecycle,
 }
 
@@ -571,10 +568,6 @@ impl SharedBackendData {
             Rc::<RefCell<HashMap<winit::window::WindowId, Weak<WinitWindowAdapter>>>>::default();
 
         #[cfg(target_os = "ios")]
-        let keyboard_notifications =
-            ios::register_keyboard_notifications(Rc::downgrade(&active_windows));
-
-        #[cfg(target_os = "ios")]
         let scene_lifecycle = ios::install_scene_lifecycle(Rc::downgrade(&active_windows));
 
         let event_loop_proxy = event_loop.create_proxy();
@@ -604,8 +597,6 @@ impl SharedBackendData {
             is_wayland,
             #[cfg(xdg_desktop_settings)]
             desktop_settings: xdg_desktop_settings::DesktopSettings::new(),
-            #[cfg(target_os = "ios")]
-            keyboard_notifications,
             #[cfg(target_os = "ios")]
             scene_lifecycle,
         })

@@ -1294,8 +1294,7 @@ the ground of its window may be that system's own:
 | Pictures | System |
 |---|---|
 | `looks/windows`, `frameless/windows` | Windows 11 |
-| `desktop*`, `frameless/macos` | macOS 26 |
-| `looks/apple` | macOS 27, whose design the look follows |
+| `desktop*`, `frameless/macos`, `looks/apple` | macOS 27, whose design the Apple-style look follows |
 | `frameless/linux-gnome` | GNOME on Fedora |
 | `frameless/linux-kde` | KDE Plasma on Fedora |
 | `looks/omarchy` | Omarchy's newest release, with two of its themes |
@@ -1335,11 +1334,13 @@ with the release's tag:
 1. Run it once the release is out:
    `gh workflow run photographs.yml -f tag=v0.1.0-beta.2`. The iPhone's app is
    compiled first, which takes about two hours. The others take less than one.
-2. Look at every picture closely, and at the uncut photographs in `screens`.
-   `machine.txt` names the system and the app's version, and `image.txt` the image a
-   Linux desktop came from.
-3. Make the files smaller without loss, with `oxipng -o 4`, and copy what is in
-   `pictures` over `resources/screenshots`.
+2. Put its pictures in: `scripts/photographs/put-in.py RUN`, with the run's number.
+   It stops when one that a page or a store shows is missing or has another size,
+   makes the files smaller without loss and copies them to `resources/screenshots`.
+3. Look at the sheet it draws, `target/photographs.png`. It has every picture, with
+   its corners enlarged on white and on GitHub's dark ground. The run's artifacts also
+   have the uncut photographs, in `screens`. `machine.txt` names the system and the
+   app's version there, and `image.txt` the image a Linux desktop came from.
 
 What a system needs for this is in a module of its own beside the script, such
 as `windows.py`, `mac.py` and `android.py`. The script's first lines say what

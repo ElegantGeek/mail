@@ -184,6 +184,7 @@ fn keys_leave_mail_alone_while_the_folders_have_the_keyboard() {
         "toggle-read",
         "move-to",
         "reply",
+        "select-all",
     ] {
         assert!(left_alone(id), "{id}");
         assert!(menus.command(Some(&front), id).is_some(), "{id}");

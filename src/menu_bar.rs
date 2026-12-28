@@ -864,6 +864,7 @@ fn folders_have_keys(front: &Front, id: &str) -> bool {
             | "trash"
             | "message-source"
             | "save-eml"
+            | "select-all"
     );
     acts_on_mail
         && front.main().is_some_and(|app| {

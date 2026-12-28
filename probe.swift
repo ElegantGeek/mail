@@ -56,9 +56,10 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }
 }
 // "handoff": what launchd started only asks macOS to open the app, as a person does, and ends.
-if steps.first == "handoff" {
+if steps.first == "handoff" || steps.first == "quiet" {
     let how = NSWorkspace.OpenConfiguration()
     how.arguments = [steps.dropFirst().joined(separator: "+")]
+    how.activates = steps.first == "handoff"
     how.createsNewApplicationInstance = true
     let began = Date()
     NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: how) { opened, error in

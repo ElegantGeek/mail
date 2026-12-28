@@ -9,7 +9,7 @@ ID, NAME = "org.example.docktrial", "Dock trial"
 APP, EDIT = Path(f"/Applications/{NAME}.app"), "com.apple.TextEdit"
 DOMAIN = f"gui/{os.getuid()}"
 PLIST = Path.home() / f"Library/LaunchAgents/{ID}.plist"
-WAYS = {"a": "policy", "b": "policy+yield+activate", "c": "yield+activate+policy", "d": "deactivate+policy", "e": "handoff+policy"}
+WAYS = {"a": "policy", "b": "policy+yield+activate", "c": "yield+activate+policy", "d": "deactivate+policy", "e": "handoff+policy", "f": "quiet+policy"}
 TIMES = int(os.environ.get("TIMES", "5"))
 
 
@@ -83,7 +83,7 @@ print(run("codesign", "--force", "--sign", "-", APP))
 say(run("sw_vers"))
 say("Dock:", run(TOOL, "dock"))
 total = {}
-plan = [(w, "launchd", "plain") for w in "abcde"] + [(w, "open", "plain") for w in "ab"] + [(w, "launchd", s) for s in ("ended", "hidden", "full") for w in "bce"]
+plan = [(w, "launchd", "plain") for w in "abcdef"] + [(w, "open", "plain") for w in "ab"] + [(w, "launchd", s) for s in ("ended", "hidden", "full") for w in "bcef"]
 for way, how, scene in plan:
     times = TIMES if scene == "plain" else min(TIMES, 2)
     total[way, how, scene] = f"{sum(one(way, how, scene, n + 1) for n in range(times))} of {times}"

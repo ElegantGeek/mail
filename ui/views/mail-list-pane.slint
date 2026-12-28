@@ -1166,6 +1166,8 @@ export component MailListPane inherits FocusScope {
     // The last tab's wait for its rows does not end this one's.
     changed restore-request => {
         restore-settle.stop();
+        // It keeps its place, with the cursor on no message (see focus-list).
+        root.cursor-asked = false;
         root.restore-scroll();
     }
     changed list-content-height => { root.restore-scroll(); }

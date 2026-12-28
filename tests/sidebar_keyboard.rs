@@ -489,6 +489,34 @@ fn the_list_shows_the_cursor_once_it_is_there() {
     assert_eq!(ring(), -1);
 }
 
+/// Another tab's list keeps its place and has no ring, as its first message can
+/// be out of view.
+#[test]
+fn another_tabs_list_shows_no_cursor() {
+    let app = App::new();
+    let ring = || app.ui.global::<MenuCommands>().get_cursor_row();
+    app.ui.set_message(false);
+    app.press_with(Key::Shift, Key::F6);
+    app.press(Key::End);
+    app.press(Key::UpArrow);
+    app.press(Key::Return);
+    show_list(&app.ui, 1..41);
+    app.draw();
+    assert_eq!(ring(), 1);
+
+    let tabs = app.ui.global::<TabsUi>();
+    tabs.set_list_restore(900.0);
+    tabs.set_list_restore_view("Folder:1\n\n".into());
+    tabs.set_list_restore_request(tabs.get_list_restore_request() + 1);
+    app.ui.set_scope("Folder:1".into());
+    show_list(&app.ui, 41..81);
+    app.draw();
+    assert_eq!(ring(), -1);
+    app.done();
+    app.press(Key::Delete);
+    assert_eq!(app.done(), Vec::<String>::new());
+}
+
 #[test]
 fn the_cursor_stays_with_its_row_while_the_rows_change() {
     let app = App::new();

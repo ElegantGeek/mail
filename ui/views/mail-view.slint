@@ -268,7 +268,7 @@ export component MailView inherits FocusScope {
         }
     }
 
-    // The folders have the keyboard. A drawer's rows don't count.
+    // The folders have the keyboard, beside the list or in the drawer.
     private property <bool> folders-focused: false;
     private property <int> folders-asked: 0;
     private property <bool> folders-shown: !root.compact && !root.mail_sidebar_collapsed && root.sidebar_rows.length > 0;
@@ -332,6 +332,7 @@ export component MailView inherits FocusScope {
     // no message, as nothing shows which one they would take.
     private property <int> cursor-row: list-pane.keyboard-focus-visible ? list-pane.keyboard-email-id : -1;
     changed cursor-row => { MenuCommands.cursor-row = root.cursor-row; }
+    changed folders-focused => { MenuCommands.folders-have-keys = root.folders-focused; }
     for shortcut in Shortcuts.switch-pane : KeyBinding {
         keys: shortcut.keys;
         enabled: Shortcuts.on(shortcut);
@@ -359,6 +360,7 @@ export component MailView inherits FocusScope {
         TabsUi.list-near-end = root.list-near-end;
         root.follow-layout();
         MenuCommands.cursor-row = root.cursor-row;
+        MenuCommands.folders-have-keys = root.folders-focused;
     }
     changed compact-page => {
         // Back at the list, its bars show again.
@@ -736,6 +738,7 @@ export component MailView inherits FocusScope {
                 filter-query <=> root.folder_filter_query;
                 monochrome-icons: root.monochrome_sidebar_icons;
                 collapsed: false;
+                rows-focused <=> root.folders-focused;
                 opened-by-keyboard => { root.show-list(); }
                 background-color: root.sidebar-bg;
                 hover-background: root.muted-control-bg;

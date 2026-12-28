@@ -63,7 +63,10 @@ on)
     echo "Only ${free} GiB free; building without an extra swap file"
     exit 0
   fi
-  as_root fallocate -l "${size}G" "$swapfile"
+  # Written in full, not reserved with fallocate: on some of GitHub's runners
+  # the disk is a snapshot, and swapping to blocks nobody has written yet
+  # freezes the machine (actions/runner-images#15576).
+  as_root dd if=/dev/zero of="$swapfile" bs=1M count="$((size * 1024))" oflag=direct status=none
   as_root chmod 600 "$swapfile"
   as_root mkswap "$swapfile" >/dev/null
   as_root swapon "$swapfile"

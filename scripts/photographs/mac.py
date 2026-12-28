@@ -315,6 +315,13 @@ def cut(whole, place):
     for left, top, right, bottom in boxes:
         if (right - left, bottom - top) != SEEN:
             sys.exit(f"macOS's photograph of the window has it at {(left, top, right, bottom)}, not {SEEN} large")
+    State.count = getattr(State, "count", 0) + 1
+    folder = Path(os.environ["RAW"]) / str(State.count)
+    folder.mkdir(parents=True)
+    State.empty.save(folder / "empty.png")
+    whole.save(folder / "whole.png")
+    shape.save(folder / "shape.png")
+    shadowed.save(folder / "shadowed.png")
     window = without_ground(whole.crop(place), State.empty.crop(place), shape.crop(boxes[0]), shadowed.crop(boxes[1]))
     if fault := broken_edge(window):
         sys.exit(f"the window's edge isn't whole: {fault}")

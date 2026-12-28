@@ -419,45 +419,73 @@ fn message(id: i32) -> MailListEntry {
     }
 }
 
-/// Another list comes in for a mailbox a moment after it was opened. The ring
-/// is on a message of it then, and in the minimal layout too.
+/// The list of the open mailbox, as the app shows it.
+fn show_list(ui: &SidebarHarness, ids: std::ops::Range<i32>) {
+    ui.set_entries(ModelRc::new(VecModel::from(
+        ids.map(message).collect::<Vec<_>>(),
+    )));
+    ui.set_loading(false);
+    let tabs = ui.global::<TabsUi>();
+    tabs.set_list_replaced(tabs.get_list_replaced() + 1);
+}
+
+/// The ring is on a message of a mailbox opened from the folders as soon as its
+/// list is there, at once or a moment later, and in the minimal layout too.
 #[test]
 fn the_list_shows_the_cursor_once_it_is_there() {
     let app = App::new();
-    let list = |ids: [i32; 2]| {
-        app.ui
-            .set_entries(ModelRc::new(VecModel::from(ids.map(message).to_vec())));
-        app.ui.set_loading(false);
-        let tabs = app.ui.global::<TabsUi>();
-        tabs.set_list_replaced(tabs.get_list_replaced() + 1);
-        app.draw();
-    };
     // The message that the ring is around.
     let ring = || app.ui.global::<MenuCommands>().get_cursor_row();
-    list([1, 2]);
-    for (layout, first) in [("default", 3), ("minimal", 5)] {
+    let at_once = Rc::new(Cell::new(0));
+    let (ui, first) = (app.ui.as_weak(), Rc::clone(&at_once));
+    app.ui.on_command(move |what| {
+        if first.get() > 0 && what.starts_with("open ") {
+            show_list(&ui.unwrap(), first.get()..first.get() + 2);
+        }
+    });
+    show_list(&app.ui, 1..3);
+    app.draw();
+    let mut first = 1;
+    for layout in ["default", "minimal"] {
         app.ui.set_layout_mode(layout.into());
         app.draw();
-        if layout == "minimal" {
-            // The folders are only Tabs away from a message that is alone.
-            app.ui.set_page("message".into());
-            app.draw();
-            app.tab_to_a_row();
-        } else {
-            app.press_with(Key::Shift, Key::F6);
+        for comes in ["at once", "after the last rows", "after an empty list"] {
+            if layout == "minimal" {
+                // The folders are only Tabs away from a message that is alone.
+                app.ui.set_page("message".into());
+                app.draw();
+                app.tab_to_a_row();
+            } else {
+                app.press_with(Key::Shift, Key::F6);
+            }
+            // The two mailboxes at the end take turns, so that each one opens.
             app.press(Key::End);
+            app.press(Key::UpArrow);
+            if first % 4 == 3 {
+                app.press(Key::UpArrow);
+            }
+            assert!(app.at().starts_with("mailbox:"), "{}", app.at());
+            first += 2;
+            at_once.set(if comes == "at once" { first } else { 0 });
+            app.press(Key::Return);
+            if comes != "at once" {
+                assert_eq!(ring(), -1, "no message of the last list");
+                if comes == "after an empty list" {
+                    app.ui.set_entries(ModelRc::default());
+                    app.draw();
+                    assert_eq!(ring(), -1);
+                }
+                show_list(&app.ui, first..first + 2);
+                app.draw();
+            }
+            assert_eq!(ring(), first, "{layout}, {comes}");
         }
-        app.press(Key::UpArrow);
-        assert!(app.at().starts_with("mailbox:"), "{}", app.at());
-        app.press(Key::Return);
-        assert_eq!(ring(), -1, "no message of the last list");
-        list([first, first + 1]);
-        assert_eq!(ring(), first, "{layout}");
     }
     // A key has moved on, so a list that takes this one's place starts
     // without a cursor, as before.
     app.press(Key::DownArrow);
-    list([7, 8]);
+    show_list(&app.ui, 90..92);
+    app.draw();
     assert_eq!(ring(), -1);
 }
 

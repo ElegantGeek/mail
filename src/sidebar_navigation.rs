@@ -109,12 +109,14 @@ fn around(depths: &[Option<i32>], index: usize) -> impl Iterator<Item = usize> {
     (0..index)
         .rev()
         .map_while(|index| depths[index].map(|depth| (index, depth)))
-        .filter_map(move |(index, depth)| {
-            (Some(depth) < inner).then(|| {
-                inner = Some(depth);
-                index
-            })
+        .filter(move |(_, depth)| {
+            let around = Some(*depth) < inner;
+            if around {
+                inner = Some(*depth);
+            }
+            around
         })
+        .map(|(index, _)| index)
 }
 
 /// The row `movement` leads to. It starts at the row with the key `current`,

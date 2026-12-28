@@ -181,6 +181,7 @@ def pid():
 def start(look):
     pointer()
     State.look, State.number = look, None
+    State.empty = screen()
     # As a double click starts it.
     run("open", "--env", f"FLECTAR_LOOK={look}", State.app)
     for _ in range(50):
@@ -305,7 +306,28 @@ def cut(whole, place):
     window = photograph("-o", f"-l{State.number}").convert("RGBA")
     solid = window.getchannel("A").point(lambda v: 255 if v == 255 else 0)
     left, top, right, bottom = solid.getbbox()
+    raw(window, whole, place, (left, top))
     if (right - left, bottom - top) != SEEN:
         sys.exit(f"macOS's photograph of the window has it at {(left, top, right, bottom)}, not {SEEN} large")
     window.paste(whole.crop(place), (left, top), solid.crop((left, top, right, bottom)))
     return window, (left, top)
+
+
+def raw(window, whole, place, corner):
+    """The trial: each photograph's corners, 100 pixels wide and more."""
+    State.count = getattr(State, "count", 0) + 1
+    folder = Path(os.environ["RAW"]) / str(State.count)
+    folder.mkdir(parents=True)
+    whole.save(folder / "whole.png")
+    State.empty.save(folder / "empty.png")
+    window.save(folder / "window.png")
+    photograph(f"-l{State.number}").convert("RGBA").save(folder / "shadow.png")
+    for shade in (0, 1):
+        ground = keep("ground", shade)
+        print("active on", shade, active(), flush=True)
+        screen().save(folder / f"on-{shade}.png")
+        ground.kill()
+        ground.wait()
+        time.sleep(1)
+    screen().save(folder / "after.png")
+    (folder / "place.txt").write_text(f"{place} {corner}")

@@ -170,6 +170,24 @@ static int backdrop(NSString *file) {
     return 0;
 }
 
+// One plain color over the wallpaper, under every other window.
+static int ground(double shade) {
+    NSRect all = NSScreen.screens.firstObject.frame;
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:all styleMask:NSWindowStyleMaskBorderless
+                                                     backing:NSBackingStoreBuffered defer:NO];
+    window.level = NSNormalWindowLevel - 1;
+    window.backgroundColor = [NSColor colorWithSRGBRed:shade green:shade blue:shade alpha:1];
+    window.hasShadow = NO;
+    window.ignoresMouseEvents = YES;
+    [window setFrame:all display:YES];
+    [window orderFrontRegardless];
+    settle(1.5);
+    printf("ready\n");
+    fflush(stdout);
+    [NSApp run];
+    return 0;
+}
+
 static int windows(int pid) {
     for (NSDictionary *one in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID))) {
         if ([one[(id)kCGWindowOwnerPID] intValue] != pid) continue;
@@ -211,6 +229,11 @@ int main(int count, char **words) {
             [NSApplication sharedApplication];
             NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
             return backdrop(@(words[2]));
+        }
+        if (count == 3 && !strcmp(words[1], "ground")) {
+            [NSApplication sharedApplication];
+            NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
+            return ground(atof(words[2]));
         }
         if (count == 4 && !strcmp(words[1], "pointer")) {
             CGPoint spot = CGPointMake(atof(words[2]), atof(words[3]));

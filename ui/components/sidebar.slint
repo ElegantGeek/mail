@@ -336,8 +336,10 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     self.focus();
                 }
 
+                // How many rows a movement goes.
+                private property <int> step: 1;
                 pure function find(movement: string) -> SidebarTarget {
-                    SidebarNavigation.target(root.rows, movement == "lost" ? root.cursor-within : root.cursor-key, movement, root.selected-scope, SavedSearchUi.selected-id)
+                    SidebarNavigation.target(root.rows, movement == "lost" ? root.cursor-within : root.cursor-key, movement, self.step, root.selected-scope, SavedSearchUi.selected-id)
                 }
 
                 // What was searched for shows open whatever is folded, so
@@ -365,6 +367,13 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     root.cursor-within = target.within;
                     if (movement == "in" || movement == "out") && target.turns { self.turn(target); }
                     mailbox-scroll.ensure-row-visible(target.index, ScrollBehavior.instant);
+                }
+
+                // By the rows that show, but one, so that none is passed unseen.
+                function page(movement: string) {
+                    self.step = max(1, floor(mailbox-scroll.visible-height / (root.touch-row + SidebarStyle.row-gap)) - 1);
+                    self.move(movement);
+                    self.step = 1;
                 }
 
                 // Does what a click on the row does.
@@ -397,6 +406,8 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     if event.text == Key.DownArrow { self.move("next"); return accept; }
                     if event.text == Key.Home { self.move("first"); return accept; }
                     if event.text == Key.End { self.move("last"); return accept; }
+                    if event.text == Key.PageUp { self.page("previous"); return accept; }
+                    if event.text == Key.PageDown { self.page("next"); return accept; }
                     if event.text == Key.LeftArrow { self.move("out"); return accept; }
                     if event.text == Key.RightArrow { self.move("in"); return accept; }
                     if event.text == Key.Return || event.text == Key.Space { self.press(); return accept; }

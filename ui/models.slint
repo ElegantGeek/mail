@@ -231,9 +231,9 @@ export struct SidebarTarget {
 }
 
 export global SidebarNavigation {
-    // Leads from the row with this key to another one. The open mailbox and
-    // the open saved search, or -1, come last.
-    pure callback target([SidebarRow], string, string, string, int) -> SidebarTarget;
+    // Leads from the row with this key to another one, by a movement of so
+    // many rows. The open mailbox and the open saved search, or -1, come last.
+    pure callback target([SidebarRow], string, string, int, string, int) -> SidebarTarget;
     // The place of the row with this key, or -1.
     pure callback index([SidebarRow], string) -> int;
 }

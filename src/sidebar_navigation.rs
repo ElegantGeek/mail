@@ -123,6 +123,9 @@ fn around(depths: &[Option<i32>], index: usize) -> impl Iterator<Item = usize> {
 /// but "last". Above the first row there is none. "found" leads to the first
 /// row that opens a mailbox, past the account it is in.
 ///
+/// "next" and "previous" go `step` rows on, as far as there are rows. Only a
+/// single step leads above the first.
+///
 /// "lost" is for a cursor whose row is gone, with the keys of the rows that it
 /// was in, one a line. It leads to the one that was closed around it, or else
 /// to the open mailbox.
@@ -135,6 +138,7 @@ pub(super) fn target(
     rows: ModelRc<SidebarRow>,
     current: SharedString,
     movement: SharedString,
+    step: i32,
     selected_scope: SharedString,
     selected_search: i32,
 ) -> SidebarTarget {
@@ -185,6 +189,7 @@ pub(super) fn target(
             .or(here),
         _ => here.or_else(open_row),
     };
+    let step = usize::try_from(step).unwrap_or(1);
     let mut turns = false;
     let stop = match (movement.as_str(), start) {
         ("last", _) => stops.len() - 1,
@@ -193,9 +198,9 @@ pub(super) fn target(
             .position(|index| opens(&all[*index]))
             .unwrap_or(0),
         ("first", _) | (_, None) => 0,
-        ("next", Some(stop)) => (stop + 1).min(stops.len() - 1),
-        ("previous", Some(0)) => return none,
-        ("previous", Some(stop)) => stop - 1,
+        ("next", Some(stop)) => (stop + step).min(stops.len() - 1),
+        ("previous", Some(0)) if step == 1 => return none,
+        ("previous", Some(stop)) => stop.saturating_sub(step),
         ("in", Some(stop)) => match open(&all[stops[stop]]) {
             Some(false) => {
                 turns = true;
@@ -257,6 +262,7 @@ mod tests {
             rows,
             from.into(),
             movement.into(),
+            1,
             "AccountLabel:3".into(),
             -1,
         )

@@ -520,7 +520,16 @@ fn the_cursor_stays_with_its_row_while_the_rows_change() {
     assert_eq!(app.at(), "mailbox:1:79");
     let (top, bottom) = app.shown(79).expect("the last row is there");
     assert!(top > 0.0 && bottom <= 700.0, "{top} to {bottom}");
-    app.press(Key::Home);
+    // A page goes as far as the list shows, and ends at the first row.
+    app.press(Key::PageUp);
+    let page: usize = app.at()["mailbox:1:".len()..].parse().unwrap();
+    assert!((50..75).contains(&page), "{page}");
+    app.press(Key::PageDown);
+    assert_eq!(app.at(), "mailbox:1:79");
+    for _ in 0..12 {
+        app.press(Key::PageUp);
+    }
+    assert_eq!(app.at(), "mailbox:1:0");
     let (top, _) = app.shown(0).expect("the first row is there");
     assert!(top > 0.0, "{top}");
 

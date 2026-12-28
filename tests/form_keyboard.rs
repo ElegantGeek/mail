@@ -1773,7 +1773,7 @@ fn the_folders_take_the_keyboard_back() {
     // As the app finds the row that has the cursor. There is only one.
     let folders = app.app.global::<SidebarNavigation>();
     folders.on_index(|_, _| 0);
-    folders.on_target(|rows, _, _, _, _| SidebarTarget {
+    folders.on_target(|rows, _, _, _, _, _| SidebarTarget {
         key: rows.row_data(0).unwrap().key,
         ..Default::default()
     });

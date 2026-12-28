@@ -35,6 +35,7 @@ slint::slint! {
         in property <bool> compact;
         in property <string> layout: "default";
         in-out property <bool> collapsed;
+        in-out property <string> query;
         in property <[MailListEntry]> entries;
         in-out property <string> page <=> view.compact-page;
         in-out property <bool> folders-open;
@@ -53,6 +54,7 @@ slint::slint! {
             has_selected: root.message;
             mail_sidebar_collapsed <=> root.collapsed;
             folders-open <=> root.folders-open;
+            folder_filter_query <=> root.query;
             select_scope(scope) => { root.scope = scope; root.command("open " + scope); }
             toggle_folder(id, open) => { root.command("folder " + id + " " + (open ? "open" : "closed")); }
             toggle_sidebar_section(key, open) => { root.command(key + " " + (open ? "open" : "closed")); }
@@ -481,10 +483,26 @@ fn the_cursor_stays_with_its_row_while_the_rows_change() {
     app.ui.set_collapsed(false);
     app.draw();
 
-    // Without a match the field keeps the keyboard.
+    // Down in the field goes to the folder it found, past the account, which
+    // stays as it is while something is typed.
     app.press_with(Key::Shift, Key::F6);
     app.press(Key::Home);
     app.press(Key::UpArrow);
+    app.press("4");
+    app.rows
+        .set_vec(vec![row(Kind::Account, "account:1"), folder(4, 0, None)]);
+    app.draw();
+    app.press(Key::DownArrow);
+    assert_eq!(app.at(), "mailbox:1:4");
+    app.press(Key::UpArrow);
+    assert_eq!(app.at(), "account:1");
+    app.done();
+    app.press(Key::Return);
+    app.press(Key::LeftArrow);
+    assert_eq!(app.done(), [""; 0]);
+    // Without a match the field keeps the keyboard.
+    app.press(Key::UpArrow);
+    assert_eq!(app.at(), FIELD);
     app.rows.set_vec(Vec::new());
     app.draw();
     app.press(Key::DownArrow);

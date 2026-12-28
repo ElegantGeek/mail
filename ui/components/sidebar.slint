@@ -277,7 +277,7 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
             hover-background: root.hover-background;
             edited(value) => { root.filter-folders(value); }
             leads-to-rows: root.rows.length > 0;
-            go-to-rows => { folder-keys.take("first"); }
+            go-to-rows => { folder-keys.take(root.filter-query != "" ? "found" : "first"); }
         }
 
         Rectangle {
@@ -323,7 +323,10 @@ export component MailSidebar inherits CollapsibleWorkspaceSidebar {
                     SidebarNavigation.target(root.rows, root.cursor-key, movement, root.selected-scope, SavedSearchUi.selected-id)
                 }
 
+                // What was searched for shows open whatever is folded, so
+                // nothing would show that a row is folded then.
                 function turn(target: SidebarTarget) {
+                    if root.filter-query != "" { return; }
                     let entry = root.rows[target.index];
                     if entry.kind == SidebarRowKind.folder {
                         root.toggle-folder(entry.mailbox.folder_id, !target.open);

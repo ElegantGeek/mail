@@ -79,10 +79,16 @@ pub(super) fn index(rows: ModelRc<SidebarRow>, key: SharedString) -> i32 {
         .map_or(-1, |index| index as i32)
 }
 
+/// Whether the row opens a mailbox or a saved search.
+fn opens(row: &SidebarRow) -> bool {
+    row.kind == SidebarRowKind::SavedSearch || !scope(row).is_empty()
+}
+
 /// The row `movement` leads to. It starts at the row with the key `current`,
 /// or at the open mailbox when that one is gone. "open" prefers the open
 /// mailbox, and "current" stays. Without either row, all lead to the first,
-/// but "last". Above the first row there is none.
+/// but "last". Above the first row there is none. "found" leads to the first
+/// row that opens a mailbox, past the account it is in.
 ///
 /// "in" opens a row, or goes to the first one in it, and "out" closes it, or
 /// goes to the one it is in, as in other trees.
@@ -125,6 +131,10 @@ pub(super) fn target(
     let mut turns = false;
     let stop = match (movement.as_str(), start) {
         ("last", _) => stops.len() - 1,
+        ("found", _) => stops
+            .iter()
+            .position(|index| opens(&all[*index]))
+            .unwrap_or(0),
         ("first", _) | (_, None) => 0,
         ("next", Some(stop)) => (stop + 1).min(stops.len() - 1),
         ("previous", Some(0)) => return none,
@@ -237,6 +247,22 @@ mod tests {
         assert_eq!(step(&rows, "label:2", "current").key, "label:3");
         assert_eq!(step(&rows, "section", "previous").index, -1);
         assert_eq!(step(&[], "", "next").index, -1);
+    }
+
+    #[test]
+    fn what_was_found_is_the_first_mailbox_and_not_its_account() {
+        let rows = [
+            row(Kind::Account, "account"),
+            row(Kind::AccountLabelsSection, "labels"),
+            label(1, 0),
+        ];
+        assert_eq!(step(&rows, "", "found").key, "label:1");
+        assert_eq!(step(&rows[..2], "", "found").key, "account");
+        let search = [
+            row(Kind::SavedSearchesSection, "searches"),
+            row(Kind::SavedSearch, "search"),
+        ];
+        assert_eq!(step(&search, "", "found").key, "search");
     }
 
     #[test]

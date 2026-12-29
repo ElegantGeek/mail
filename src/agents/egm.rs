@@ -100,12 +100,13 @@ impl EgmAgentServer {
 
         for tool in tools::TOOLS.iter().filter_map(tools::for_sandboxed_apps) {
             let name = tool.name.to_owned();
+            let tool_name = name.clone();
             let core_for = Arc::clone(&core);
             let limiter_for = Arc::clone(&limiter);
             let handler: ToolHandler = Arc::new(move |args: Value| -> ToolFuture {
                 let core = Arc::clone(&core_for);
                 let limiter = Arc::clone(&limiter_for);
-                let tool_name = name.clone();
+                let tool_name = tool_name.clone();
                 Box::pin(async move {
                     let arguments = match args {
                         Value::Object(map) => map,
